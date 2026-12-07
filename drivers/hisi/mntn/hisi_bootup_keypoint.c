@@ -104,7 +104,9 @@ Return:         OK:success
 static int clear_dfx_happen(void *arg)
 {
 	printk("clear_dfx_happen start\n");
-	down(&clear_dfx_sem);
+	/* sleep interruptibly: nothing signals boot end on this port */
+	while (down_interruptible(&clear_dfx_sem))
+		;
 	clear_dfx_tempbuffer();
 
 	return 0;
