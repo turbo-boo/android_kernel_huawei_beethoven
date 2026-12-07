@@ -214,6 +214,10 @@ static void mmc_select_card_type(struct mmc_card *card)
 	unsigned int hs_max_dtr = 0, hs200_max_dtr = 0;
 	unsigned int avail_type = 0;
 
+	/* Some Hynix eMMC hang in the HS400 data phase on this host */
+	if (card->cid.manfid == CID_MANFID_HYNIX)
+		card_type &= ~EXT_CSD_CARD_TYPE_HS400;
+
 	if (caps & MMC_CAP_MMC_HIGHSPEED &&
 	    card_type & EXT_CSD_CARD_TYPE_HS_26) {
 		hs_max_dtr = MMC_HIGH_26_MAX_DTR;
@@ -1720,7 +1724,8 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 	/*
 	 * Enable Enhanced strobe (if supported)
 	 */
-	if (card->ext_csd.strobe_enhanced) {
+	if (card->ext_csd.strobe_enhanced &&
+	    (card->mmc_avail_type & EXT_CSD_CARD_TYPE_HS400)) {
 		if (host->caps2 & MMC_CAP2_ENHANCED_STROBE) {
 			card->ext_csd.strobe_enhanced_en = 1;
 			pr_err("%s: strobe_enhanced_en=%d\n", __func__, card->ext_csd.strobe_enhanced_en);
