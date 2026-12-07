@@ -2040,7 +2040,7 @@ static int hisi_fb_probe(struct platform_device *pdev)
 		ret = of_property_read_u32(np, "dss_version_tag", &g_dss_version_tag);
 		if (ret) {
 #ifdef CONFIG_MALI_PLATFORM_HI3650
-			HISI_FB_ERR("g_dss_version_tag will be initialized later.\n");
+			g_dss_version_tag = FB_ACCEL_HI365x;
 #else
 			HISI_FB_ERR("failed to get g_dss_version_tag.\n");
 #endif

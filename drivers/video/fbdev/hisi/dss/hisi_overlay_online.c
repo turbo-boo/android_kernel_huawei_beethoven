@@ -518,16 +518,8 @@ int hisi_ov_online_play(struct hisi_fb_data_type *hisifd, void __user *argp)
 		goto err_return;
 	}
 
-	if (g_dss_version_tag == FB_ACCEL_HI365x) {
-		if (is_mipi_video_panel(hisifd)) {
-			ret = hisifb_buf_sync_handle(hisifd, pov_req);
-			if (ret < 0) {
-				HISI_FB_ERR("fb%d, hisifb_buf_sync_handle failed! ret=%d\n", hisifd->index, ret);
-				need_skip = 1;
-				goto err_return;
-			}
-		}
-
+	/* video panels keep the hisi_check_vsync_timediff() path below */
+	if ((g_dss_version_tag == FB_ACCEL_HI365x) && is_mipi_cmd_panel(hisifd)) {
 		ret = hisi_vactive0_start_config(hisifd, pov_req);
 		if (ret != 0) {
 			HISI_FB_ERR("fb%d, hisi_vactive0_start_config failed! ret=%d\n", hisifd->index, ret);
@@ -656,7 +648,7 @@ int hisi_ov_online_play(struct hisi_fb_data_type *hisifd, void __user *argp)
 			}
 
 
-			if (is_mipi_video_panel(hisifd) && (g_dss_version_tag != FB_ACCEL_HI625x) && (g_dss_version_tag != FB_ACCEL_HI365x)) {
+			if (is_mipi_video_panel(hisifd) && (g_dss_version_tag != FB_ACCEL_HI625x)) {
 				vsync_time_checked = true;
 				ret = hisi_check_vsync_timediff(hisifd, pov_req);
 				if (ret < 0) {
