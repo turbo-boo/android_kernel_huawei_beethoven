@@ -8836,6 +8836,102 @@ void hisi_dss_debug_func(struct work_struct *work)
 	dumpDssOverlay(hisifd, &hisifd->ov_req);
 }
 
+#define LDI_UNDERFLOW_STORM_COUNT		(6)
+#define LDI_UNDERFLOW_STORM_INTERVAL_MS		(1000)
+#define LDI_UNDERFLOW_RECOVER_INTERVAL_MS	(5000)
+
+struct ldi_underflow_stat {
+	ktime_t first_timestamp;
+	ktime_t recover_timestamp;
+	uint32_t count;
+	uint32_t recover_count;
+};
+
+static struct ldi_underflow_stat g_ldi_underflow_stat;
+
+static bool hisi_ldi_underflow_storm_detected(struct hisi_fb_data_type *hisifd)
+{
+	s64 now_msecs = 0;
+	uint32_t recover_interval = 0;
+
+	if (hisifd->index != PRIMARY_PANEL_IDX) {
+		return false;
+	}
+
+	now_msecs = ktime_to_ms(ktime_get());
+
+	if ((g_ldi_underflow_stat.count == 0) ||
+		((now_msecs - ktime_to_ms(g_ldi_underflow_stat.first_timestamp)) > LDI_UNDERFLOW_STORM_INTERVAL_MS)) {
+		g_ldi_underflow_stat.first_timestamp = ktime_get();
+		g_ldi_underflow_stat.count = 1;
+		g_ldi_underflow_stat.recover_count = 0;
+		return false;
+	}
+
+	if (++g_ldi_underflow_stat.count < LDI_UNDERFLOW_STORM_COUNT) {
+		return false;
+	}
+
+	g_ldi_underflow_stat.count = 0;
+
+	/* back off the panel reset if the storm keeps coming back */
+	recover_interval = LDI_UNDERFLOW_RECOVER_INTERVAL_MS <<
+		((g_ldi_underflow_stat.recover_count > 3) ? 3 : g_ldi_underflow_stat.recover_count);
+	if ((now_msecs - ktime_to_ms(g_ldi_underflow_stat.recover_timestamp)) < recover_interval) {
+		return false;
+	}
+
+	g_ldi_underflow_stat.recover_timestamp = ktime_get();
+	if (g_ldi_underflow_stat.recover_count < 3) {
+		g_ldi_underflow_stat.recover_count++;
+	}
+
+	return true;
+}
+
+static void hisi_ldi_underflow_panel_recover(struct hisi_fb_data_type *hisifd)
+{
+	uint32_t bl_level = 0;
+	uint32_t mask = 0;
+	int ret = 0;
+
+	if ((hisifd->secure_ctrl.secure_status == DSS_SEC_RUNNING) ||
+		(hisifd->secure_ctrl.secure_event == DSS_SEC_ENABLE) ||
+		hisifd->secure_ctrl.secure_blank_flag) {
+		return;
+	}
+
+	HISI_FB_ERR("fb%d, ldi underflow storm, power off/on panel!\n", hisifd->index);
+
+	down(&hisifd->brightness_esd_sem);
+	bl_level = hisifd->bl_level;
+	hisifb_set_backlight(hisifd, 0);
+	up(&hisifd->brightness_esd_sem);
+
+	/* same sequence as esd recover: reset dss, dsi and panel */
+	ret = hisi_fb_blank_sub(FB_BLANK_POWERDOWN, hisifd->fbi);
+	if (ret != 0) {
+		HISI_FB_ERR("fb%d, power down failed! ret = %d\n", hisifd->index, ret);
+	}
+
+	ret = hisi_fb_blank_sub(FB_BLANK_UNBLANK, hisifd->fbi);
+	if (ret != 0) {
+		HISI_FB_ERR("fb%d, power on failed! ret = %d\n", hisifd->index, ret);
+	}
+
+	/* a underflow during the power cycle may mask the irq again */
+	mask = inp32(hisifd->dss_base + GLB_GLB_CPU_ITF0_INT_MSK);
+	mask &= ~BIT_LDI_UNFLOW;
+	outp32(hisifd->dss_base + GLB_GLB_CPU_ITF0_INT_MSK, mask);
+	outp32(hisifd->dss_base + GLB_GLB_CPU_ITF0_INTS, BIT_LDI_UNFLOW);
+
+	msleep(100);
+
+	down(&hisifd->brightness_esd_sem);
+	hisifb_set_backlight(hisifd, bl_level ? bl_level : hisifd->bl_level);
+	up(&hisifd->brightness_esd_sem);
+}
+
 void hisi_ldi_underflow_handle_func(struct work_struct *work)
 {
 	struct hisi_fb_data_type *hisifd = NULL;
@@ -8861,6 +8957,15 @@ void hisi_ldi_underflow_handle_func(struct work_struct *work)
 		HISI_FB_INFO("fb%d, panel is power off!", hisifd->index);
 		up(&hisifd->blank_sem0);
 		return ;
+	}
+
+	/* a persistent storm can not be cleared by the reset below: do a full
+	 * dss/dsi reinit like blank/unblank instead of fighting the composer */
+	if (hisi_ldi_underflow_storm_detected(hisifd)) {
+		up(&hisifd->blank_sem0);
+		hisi_ldi_underflow_panel_recover(hisifd);
+		HISI_FB_INFO("fb%d, -.\n", hisifd->index);
+		return;
 	}
 
 	pov_req_prev = &(hisifd->ov_req_prev);

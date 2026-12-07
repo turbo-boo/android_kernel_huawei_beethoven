@@ -161,7 +161,8 @@ irqreturn_t dss_pdp_isr(int irq, void *ptr)
 				}
 			} else {
 				if (hisifd->ldi_underflow_wq) {
-					disable_ldi(hisifd);
+					/* video mode: keep ldi running, else vactive0_start
+					 * stops and the composer resets dsi on timeout */
 					queue_work(hisifd->ldi_underflow_wq, &hisifd->ldi_underflow_work);
 				}
 			}
