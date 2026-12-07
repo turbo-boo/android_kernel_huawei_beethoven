@@ -157,6 +157,9 @@ static void ion_page_scene_pool_add(struct ion_page_pool *pool,
 				    struct page *page)
 {
 	mutex_lock(&pool->mutex);
+	/* the shared shrinker subtracts these pages again */
+	zone_page_state_add(1L << pool->order, page_zone(page),
+			    NR_IONCACHE_PAGES);
 	if (pool->high_count < pool->low_count) {
 		list_add_tail(&page->lru, &pool->high_items);
 		pool->high_count++;
@@ -200,6 +203,8 @@ static inline unsigned long ion_scene_pool_alloc_pages(
 				struct list_head *page_list)
 {
 	unsigned long nr_alloced = 0;
+	struct page *page;
+	LIST_HEAD(moved);
 
 	if (!pool || !page_list)
 		return 0;
@@ -207,14 +212,14 @@ static inline unsigned long ion_scene_pool_alloc_pages(
 	mutex_lock(&pool->mutex);
 	if (pool->high_count > 0 &&
 	    (unsigned)pool->high_count <= to_alloc) {
-		list_splice_init(&pool->high_items, page_list);
+		list_splice_init(&pool->high_items, &moved);
 		to_alloc -= pool->high_count;
 		nr_alloced += pool->high_count;
 		pool->high_count = 0;
 	}
 	if (pool->low_count > 0 &&
 	    (unsigned)pool->low_count <= to_alloc) {
-		list_splice_init(&pool->low_items, page_list);
+		list_splice_init(&pool->low_items, &moved);
 		to_alloc -= pool->low_count;
 		nr_alloced += pool->low_count;
 		pool->low_count = 0;
@@ -226,7 +231,7 @@ static inline unsigned long ion_scene_pool_alloc_pages(
 			ion_scene_pool_remove_pages(
 						&pool->high_items,
 						pool->high_count,
-						to_alloc, page_list);
+						to_alloc, &moved);
 			pool->high_count -= to_alloc;
 			nr_alloced += to_alloc;
 		} else if (pool->low_count > 0 &&
@@ -234,11 +239,15 @@ static inline unsigned long ion_scene_pool_alloc_pages(
 			ion_scene_pool_remove_pages(
 						&pool->low_items,
 						pool->low_count,
-						to_alloc, page_list);
+						to_alloc, &moved);
 			pool->low_count -= to_alloc;
 			nr_alloced += to_alloc;
 		}
 	}
+	list_for_each_entry(page, &moved, lru)
+		zone_page_state_add(-(1L << pool->order), page_zone(page),
+				    NR_IONCACHE_PAGES);
+	list_splice(&moved, page_list);
 	mutex_unlock(&pool->mutex);
 
 	return nr_alloced;
