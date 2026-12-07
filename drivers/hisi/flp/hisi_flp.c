@@ -1756,7 +1756,12 @@ static int flp_release(struct inode *inode, struct file *file)
         return -EINVAL;
     }
     hisi_softtimer_delete(&flp_port->sleep_timer);
+    /* unlink first so flp_port_resume() can not queue the work again */
+    mutex_lock(&g_flp_dev.lock);
+    list_del(&flp_port->list);
+    mutex_unlock(&g_flp_dev.lock);
     cancel_work_sync(&flp_port->work);
+    hisi_softtimer_delete(&flp_port->sleep_timer);
     if ((flp_port->channel_type & FLP_PDR_DATA) && (0 == flp_port->portid)) {
         flp_port->pdr_buf.data_count = 0;
         flp_port->pdr_buf.to_wait = false;
@@ -1769,7 +1774,6 @@ static int flp_release(struct inode *inode, struct file *file)
     }
     wake_lock_destroy(&flp_port->wlock);
     mutex_lock(&g_flp_dev.lock);
-    list_del(&flp_port->list);
     /*if andriod vm restart, apk doesnot send stop cmd,just adjust it*/
     g_flp_dev.ar_start_count = 0 ;
     g_flp_dev.pdr_start_count = 0;
