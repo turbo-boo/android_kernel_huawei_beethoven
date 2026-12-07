@@ -1390,7 +1390,13 @@ static dss_cmdlist_data_t* hisi_cmdlist_data_alloc(struct hisi_fb_data_type *his
 		for (j=0; j < HISI_DSS_CMDLIST_NODE_MAX; j++) {
 			cmdlist_data->cmdlist_nodes_temp[i][j] = hisi_cmdlist_node_alloc(hisifd);
 			if (cmdlist_data->cmdlist_nodes_temp[i][j] == NULL) {
+				int k, l;
+
 				HISI_FB_ERR("failed to hisi_cmdlist_node_alloc!\n");
+				for (k = 0; k < HISI_DSS_CMDLIST_MAX; k++)
+					for (l = 0; l < HISI_DSS_CMDLIST_NODE_MAX; l++)
+						if (cmdlist_data->cmdlist_nodes_temp[k][l])
+							hisi_cmdlist_node_free(hisifd, cmdlist_data->cmdlist_nodes_temp[k][l]);
 				kfree(cmdlist_data);
 				return NULL;
 			}
@@ -1710,15 +1716,17 @@ int hisi_cmdlist_deinit(struct hisi_fb_data_type *hisifd)
 			kfree(hisifd->media_common_info);
 			hisifd->media_common_info = NULL;
 		}
-	} else {
-		if (hisifd->index == PRIMARY_PANEL_IDX ||
-			(hisifd->index == EXTERNAL_PANEL_IDX && !hisifd->panel_info.fake_external)) {
-			for (i = 0; i < HISI_DSS_CMDLIST_DATA_MAX; i++) {
-				if (hisifd->cmdlist_data_tmp[i]) {
-					hisi_cmdlist_data_free(hisifd, hisifd->cmdlist_data_tmp[i]);
-					hisifd->cmdlist_data_tmp[i] = NULL;
-				}
-			}
+
+		if (hisifd->media_common_cmdlist_data) {
+			hisi_cmdlist_data_free(hisifd, hisifd->media_common_cmdlist_data);
+			hisifd->media_common_cmdlist_data = NULL;
+		}
+	}
+
+	for (i = 0; i < HISI_DSS_CMDLIST_DATA_MAX; i++) {
+		if (hisifd->cmdlist_data_tmp[i]) {
+			hisi_cmdlist_data_free(hisifd, hisifd->cmdlist_data_tmp[i]);
+			hisifd->cmdlist_data_tmp[i] = NULL;
 		}
 	}
 
