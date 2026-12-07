@@ -640,6 +640,10 @@ static int power_allocator_throttle(struct thermal_zone_device *tz, int trip)
 	if (trip != params->trip_max_desired_temperature)
 		return 0;
 
+	/* keep the current limits until a valid temperature is read */
+	if (tz->temperature == THERMAL_TEMP_INVALID)
+		return 0;
+
 	ret = tz->ops->get_trip_temp(tz, params->trip_switch_on,
 				     &switch_on_temp);
 
