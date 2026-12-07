@@ -169,7 +169,7 @@ struct ion_heap *ion_get_system_heap(void)
 	for (i = 0; i < num_heaps; i++) {
 		ptr_heap = heaps[i];
 
-		if (!ptr_heap)
+		if (IS_ERR_OR_NULL(ptr_heap))
 			continue;
 		if (ptr_heap->type == ION_HEAP_TYPE_SYSTEM)
 			break;
