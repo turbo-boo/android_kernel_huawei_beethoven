@@ -1703,11 +1703,13 @@ int hisi_dss_check_userdata(struct hisi_fb_data_type *hisifd,
 		return -EINVAL;
 	}
 
-	if ((pov_h_block_infos->layer_nums <= 0)
-		|| (pov_h_block_infos->layer_nums > OVL_LAYER_NUM_MAX)) {
-		HISI_FB_ERR("fb%d, invalid layer_nums=%d!",
-			hisifd->index, pov_h_block_infos->layer_nums);
-		return -EINVAL;
+	for (i = 0; i < pov_req->ov_block_nums; i++) {
+		if ((pov_h_block_infos[i].layer_nums <= 0)
+			|| (pov_h_block_infos[i].layer_nums > OVL_LAYER_NUM_MAX)) {
+			HISI_FB_ERR("fb%d, invalid layer_nums=%d!",
+				hisifd->index, pov_h_block_infos[i].layer_nums);
+			return -EINVAL;
+		}
 	}
 
 	if ((pov_req->ovl_idx < 0) ||
