@@ -81,7 +81,7 @@ static int get_volt_show(struct seq_file *m, void *v)
 			seq_printf(m, "\n");
 	}
 
-	if (rdr_lpm3_buf_len < AVS_VOLT_MAX_BYTE) {
+	if (!g_lpmcu_rdr_ddr_addr || rdr_lpm3_buf_len < AVS_VOLT_MAX_BYTE) {
 		mutex_unlock(&g_cpu_volt_data.cpu_mutex);
 		return -ENOSPC;
 	}
