@@ -252,6 +252,8 @@ int hisifb_ctrl_off(struct hisi_fb_data_type *hisifd)
 	if ((hisifd->index == PRIMARY_PANEL_IDX) ||
 		(hisifd->index == EXTERNAL_PANEL_IDX)) {
 		//ov base display ok, disable irq, now layerbuf unlock
+		if (hisifd->buf_sync_ctrl.free_layerbuf_queue)
+			flush_workqueue(hisifd->buf_sync_ctrl.free_layerbuf_queue);
 		hisifb_layerbuf_unlock(hisifd, &(hisifd->buf_sync_ctrl.layerbuf_list));
 	}
 
