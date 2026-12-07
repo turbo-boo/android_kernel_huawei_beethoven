@@ -11,8 +11,47 @@
 *
 */
 
+#include <linux/highmem.h>
+#include <asm/cacheflush.h>
 #include "hisi_overlay_utils.h"
 #include "hisi_dpe_utils.h"
+
+/* Vulkan AFBC images start the body right after the header, not at gralloc's 4K offset; follow the header. */
+static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
+	dss_overlay_t *pov_req, dss_overlay_block_t *blocks)
+{
+	struct ion_handle *handle;
+	struct sg_table *table;
+	uint32_t m, i, off0, hdr_size;
+	void *va;
+
+	for (m = 0; m < pov_req->ov_block_nums; m++) {
+		for (i = 0; i < blocks[m].layer_nums; i++) {
+			dss_layer_t *layer = &blocks[m].layer_infos[i];
+
+			if (!(layer->need_cap & CAP_AFBCD) || (layer->img.shared_fd < 0))
+				continue;
+
+			handle = ion_import_dma_buf(hisifd->ion_client, layer->img.shared_fd);
+			if (IS_ERR_OR_NULL(handle))
+				continue;
+			off0 = 0;
+			table = ion_sg_table(hisifd->ion_client, handle);
+			if (!IS_ERR_OR_NULL(table) && table->sgl) {
+				va = kmap_atomic(sg_page(table->sgl));
+				__flush_dcache_area(va, sizeof(off0));
+				off0 = *(uint32_t *)va;
+				kunmap_atomic(va);
+			}
+			ion_free(hisifd->ion_client, handle);
+
+			hdr_size = (layer->img.width / AFBC_BLOCK_ALIGN) *
+				(layer->img.height / AFBC_BLOCK_ALIGN) * AFBC_HEADER_STRIDE_BLOCK;
+			if ((off0 >= hdr_size) && (off0 < layer->img.buf_size))
+				layer->img.afbc_payload_addr = layer->img.afbc_header_addr + off0;
+		}
+	}
+}
 
 static int hisi_get_ov_data_from_user(struct hisi_fb_data_type *hisifd,
 	dss_overlay_t *pov_req, void __user *argp)
@@ -64,6 +103,7 @@ static int hisi_get_ov_data_from_user(struct hisi_fb_data_type *hisifd,
 		HISI_FB_ERR("fb%d, hisi_dss_check_userdata failed!\n", hisifd->index);
 		return -EINVAL;
 	}
+	hisi_afbc_fix_payload_addr(hisifd, pov_req, pov_h_block_infos);
 	pov_req->ov_block_infos_ptr = (uint64_t)pov_h_block_infos;
 
 	return ret;
