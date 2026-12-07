@@ -635,6 +635,7 @@ static int cmdq_request(struct mmc_host *mmc, struct mmc_request *mrq)
 				if (cq_host->reset_flag) {
 					pr_err("%s: cmdq reset hanppens during DCMD\n", __func__);
 					err = -EHOSTUNREACH;
+					cmdq_runtime_pm_put(mmc);
 					goto out;
 				}
 				spin_lock_irqsave(&cq_host->cmdq_lock, flags);
