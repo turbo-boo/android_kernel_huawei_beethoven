@@ -116,6 +116,8 @@ int hisifb_layerbuf_lock(struct hisi_fb_data_type *hisifd,
 						hisifd->index, layer->layer_idx);
 
 					if (ionhnd) {
+						if (has_map_iommu)
+							ion_unmap_iommu(hisifd->ion_client, ionhnd);
 						ion_free(hisifd->ion_client, ionhnd);
 						ionhnd = NULL;
 					}
@@ -190,10 +192,6 @@ void hisifb_layerbuf_unlock(struct hisi_fb_data_type *hisifd,
 	}
 	if (NULL == hisifd->ion_client) {
 		HISI_FB_ERR("hisifd->ion_client is NULL");
-		return;
-	}
-	if (NULL == hisifd->mmbuf_gen_pool) {
-		HISI_FB_ERR("hisifd->mmbuf_gen_pool is NULL");
 		return;
 	}
 	if (NULL == pfree_list) {
