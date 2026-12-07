@@ -485,7 +485,7 @@ int hisi_ov_online_play(struct hisi_fb_data_type *hisifd, void __user *argp)
 
 	if (g_debug_ldi_underflow) {
 		if (g_err_status & (DSS_PDP_LDI_UNDERFLOW | DSS_SDP_LDI_UNDERFLOW)) {
-			mdelay(HISI_DSS_COMPOSER_HOLD_TIME);
+			msleep(HISI_DSS_COMPOSER_HOLD_TIME);
 			return 0;
 		}
 	}
