@@ -309,8 +309,8 @@ static void hisi_offline_clear(struct hisi_fb_data_type *hisifd,
 		}
 
 		hisi_cmdlist_del_node(hisifd, pov_req, cmdlist_idxs);
-		hisi_dss_mmbuf_info_clear(hisifd, 0);
 	}
+	hisi_dss_mmbuf_info_clear(hisifd, 0);
 
 	if (pov_req) {
 		if (pov_h_block_infos) {

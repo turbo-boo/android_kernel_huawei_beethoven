@@ -1836,6 +1836,8 @@ static int hisi_get_rdma_tile_interleave(uint32_t stride)
 	return 0;
 }
 
+static void hisi_dss_mmbuf_set_owner(uint32_t addr, void *owner);
+
 int hisi_dss_rdma_config(struct hisi_fb_data_type *hisifd, int ovl_idx,
 	dss_layer_t *layer, dss_rect_ltrb_t *clip_rect,
 	dss_rect_t *out_aligned_rect, bool *rdma_stretch_enable)
@@ -1985,6 +1987,8 @@ int hisi_dss_rdma_config(struct hisi_fb_data_type *hisifd, int ovl_idx,
 				hisifd->mmbuf_info->mm_size[chn_idx] = afbc_rect.right * layer->img.bpp * MMBUF_LINE_NUM * 2;
 				hisifd->mmbuf_info->mm_base[chn_idx] = hisi_dss_mmbuf_alloc(g_mmbuf_gen_pool,
 					hisifd->mmbuf_info->mm_size[chn_idx]);
+				/* earlier blocks of this frame may own another chunk of this chn */
+				hisi_dss_mmbuf_set_owner(hisifd->mmbuf_info->mm_base[chn_idx], hisifd->mmbuf_info);
 				if (hisifd->mmbuf_info->mm_base[chn_idx] < MMBUF_BASE) {
 					HISI_FB_ERR("fb%d, chn%d failed to alloc mmbuf, mm_base=0x%x.\n",
 						hisifd->index, chn_idx, hisifd->mmbuf_info->mm_base[chn_idx]);
@@ -7243,6 +7247,7 @@ struct hisifb_mmbuf {
 	struct list_head list_node;
 	uint32_t addr;
 	uint32_t size;
+	void *owner;
 };
 
 static struct list_head *g_mmbuf_list = NULL;
@@ -7511,6 +7516,23 @@ uint32_t hisi_dss_mmbuf_alloc(void *handle, uint32_t size)
 	return addr;
 }
 
+static void hisi_dss_mmbuf_set_owner(uint32_t addr, void *owner)
+{
+	struct hisifb_mmbuf *node;
+
+	if (NULL == g_mmbuf_list)
+		return;
+
+	down(&hisi_dss_mmbuf_sem);
+	list_for_each_entry(node, g_mmbuf_list, list_node) {
+		if (node->addr == addr) {
+			node->owner = owner;
+			break;
+		}
+	}
+	up(&hisi_dss_mmbuf_sem);
+}
+
 void hisi_dss_mmbuf_free(void *handle, uint32_t addr, uint32_t size)
 {
 	struct hisifb_mmbuf *node, *_node_;
@@ -7570,19 +7592,28 @@ void hisi_dss_mmbuf_info_clear(struct hisi_fb_data_type *hisifd, int idx)
 
 	//mmbuf
 	mmbuf_info = &(hisifd->mmbuf_infos[idx]);
-	for (i = 0; i < DSS_CHN_MAX_DEFINE; i++) {
-		if (mmbuf_info->mm_used[i] == 1) {
-			hisi_dss_mmbuf_free(g_mmbuf_gen_pool, mmbuf_info->mm_base[i], mmbuf_info->mm_size[i]);
+	if (g_mmbuf_list) {
+		struct hisifb_mmbuf *node, *_node_;
 
+		down(&hisi_dss_mmbuf_sem);
+		list_for_each_entry_safe(node, _node_, g_mmbuf_list, list_node) {
+			if (node->owner != mmbuf_info)
+				continue;
 			if (g_debug_ovl_online_composer) {
 				HISI_FB_INFO("fb%d, mm_base(0x%x, %d).\n",
-					hisifd->index, mmbuf_info->mm_base[i], mmbuf_info->mm_size[i]);
+					hisifd->index, node->addr, node->size);
 			}
-
-			mmbuf_info->mm_base[i] = 0;
-			mmbuf_info->mm_size[i] = 0;
-			mmbuf_info->mm_used[i] = 0;
+			gen_pool_free(g_mmbuf_gen_pool, node->addr, node->size);
+			list_del(&node->list_node);
+			kfree(node);
 		}
+		up(&hisi_dss_mmbuf_sem);
+	}
+
+	for (i = 0; i < DSS_CHN_MAX_DEFINE; i++) {
+		mmbuf_info->mm_base[i] = 0;
+		mmbuf_info->mm_size[i] = 0;
+		mmbuf_info->mm_used[i] = 0;
 	}
 }
 
