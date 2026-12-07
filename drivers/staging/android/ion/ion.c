@@ -1802,10 +1802,6 @@ static long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			return PTR_ERR(handle);
 		}
 		ret = user_ion_free_nolock(client, handle);
-		if (ret < 0) {
-			mutex_unlock(&client->lock);
-			break;
-		}
 		ion_handle_put_nolock(handle);
 		mutex_unlock(&client->lock);
 		break;
