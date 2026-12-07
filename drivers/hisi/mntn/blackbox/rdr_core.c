@@ -170,7 +170,7 @@ void rdr_syserr_process(struct rdr_syserr_param_s *p)
 	u32 mask = 0;
 	u32 cur_mask = 0;
 	struct rdr_exception_info_s *p_exce_info = NULL;
-	char path[PATH_MAXLEN];
+	char path[PATH_MAXLEN] = {0};
 	char date[DATATIME_MAXLEN];
 
 	BB_PRINT_START();
