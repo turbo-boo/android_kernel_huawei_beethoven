@@ -1392,6 +1392,41 @@ static uint8_t ps_sensor_calibrate_data[MAX_SENSOR_CALIBRATE_DATA_LENGTH];
 static uint8_t als_sensor_calibrate_data[MAX_SENSOR_CALIBRATE_DATA_LENGTH];
 static uint8_t gyro_sensor_calibrate_data[MAX_SENSOR_CALIBRATE_DATA_LENGTH];
 static uint8_t handpress_calibrate_data[MAX_SENSOR_CALIBRATE_DATA_LENGTH];
+
+static int send_gsensor_offset_to_mcu(const int *offset, const char *source)
+{
+	write_info_t pkg_ap;
+	read_info_t pkg_mcu;
+	int ret = 0;
+
+	memset(&pkg_ap, 0, sizeof(pkg_ap));
+	memset(&pkg_mcu, 0, sizeof(pkg_mcu));
+	pkg_ap.tag = TAG_ACCEL;
+	pkg_ap.cmd = CMD_ACCEL_OFFSET_REQ;
+	pkg_ap.wr_buf = offset;
+	pkg_ap.wr_len = ACC_OFFSET_NV_SIZE;
+
+	ret = write_customize_cmd(&pkg_ap, &pkg_mcu);
+	if (ret) {
+		hwlog_err
+			("send gsensor offset data to mcu fail,ret=%d,source=%s\n",
+			 ret, source);
+		return ret;
+	}
+	if (pkg_mcu.errno != 0) {
+		hwlog_err("set gsensor offset fail,err=%d,source=%s\n",
+			  pkg_mcu.errno, source);
+		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
+			       "set gsensor offset fail\n");
+		return -EIO;
+	}
+	/*only cache accepted data, it is replayed after an iom3 recovery*/
+	memcpy(gsensor_calibrate_data, offset, sizeof(gsensor_calibrate_data));
+	hwlog_info("send gsensor offset data,source=%s to mcu success\n",
+		   source);
+	return 0;
+}
+
 /*******************************************************************************
 Function:	read_gsensor_offset_from_nv
 Description:   \B6\C1ȡNV\CF\EE\D6е\C4gsensor У׼\CA\FD\BEݣ\AC\B2\A2\B7\A2\CB͸\F8mcu \B2\E0
@@ -1404,64 +1439,48 @@ Return:         \B3ɹ\A6\BB\F2\D5\DFʧ\B0\DC\D0\C5Ϣ: 0->\B3ɹ\A6, -1->ʧ\B0\DC
 int read_gsensor_offset_from_nv(void)
 {
 	int ret = 0;
+	int zero_offset[ACC_OFFSET_NV_SIZE / sizeof(int)] = { 0 };
 	struct hisi_nve_info_user user_info;
-	write_info_t pkg_ap;
-	read_info_t pkg_mcu;
+	static int acc_offset_try;
+
 	memset(&user_info, 0, sizeof(user_info));
-	memset(&pkg_ap, 0, sizeof(pkg_ap));
-	memset(&pkg_mcu, 0, sizeof(pkg_mcu));
 	user_info.nv_operation = NV_READ_TAG;
 	user_info.nv_number = ACC_OFFSET_NV_NUM;
 	user_info.valid_size = ACC_OFFSET_NV_SIZE;
 	strncpy(user_info.nv_name, "gsensor", sizeof(user_info.nv_name));
 	user_info.nv_name[sizeof(user_info.nv_name) - 1] = '\0';
 	ret = hisi_nve_direct_access(&user_info);
-	if (ret != 0) {
-		hwlog_err("nve_direct_access read error(%d)\n", ret);
-		return -1;
-	}
-	first_start_flag=1;
-	//copy to gsensor_offset by pass
-	memcpy(gsensor_offset, user_info.nv_data, sizeof(gsensor_offset));
-	hwlog_info
-	    ("nve_direct_access read gsensor_offset_sen (%d %d %d %d %d %d)\n",
-	     gsensor_offset[0], gsensor_offset[1], gsensor_offset[2],
-	     gsensor_offset[3], gsensor_offset[4], gsensor_offset[5]);
-	hwlog_info
-	("nve_direct_access read gsensor_xis_angle (%d %d %d %d %d %d %d %d %d)\n",
-		gsensor_offset[6],gsensor_offset[7],gsensor_offset[8],gsensor_offset[9],gsensor_offset[10],
-		gsensor_offset[11],gsensor_offset[12],gsensor_offset[13],gsensor_offset[14]);
-/*
-	gsensor_data.offset_x = gsensor_offset[0];
-	gsensor_data.offset_y = gsensor_offset[1];
-	gsensor_data.offset_z = gsensor_offset[2];
-	gsensor_data.sensitivity_x = gsensor_offset[3];
-	gsensor_data.sensitivity_y = gsensor_offset[4];
-	gsensor_data.sensitivity_z = gsensor_offset[5];
-*/
-	pkg_ap.tag = TAG_ACCEL;
-	pkg_ap.cmd = CMD_ACCEL_OFFSET_REQ;
-	pkg_ap.wr_buf = gsensor_offset;
-	/*pkg_ap.wr_buf=gsensor_offset;*/
-	pkg_ap.wr_len = sizeof(int) * 15;
-	ret = write_customize_cmd(&pkg_ap, &pkg_mcu);
-	memcpy(&gsensor_calibrate_data, pkg_ap.wr_buf,
-	       (sizeof(gsensor_calibrate_data) <
-		pkg_ap.wr_len) ? sizeof(gsensor_calibrate_data) : pkg_ap.
-	       wr_len);
-	if (ret) {
-		hwlog_err
-			("send gsensor offset data to mcu fail,ret=%d\n", ret);
-		return -1;
-	}
-	if (pkg_mcu.errno != 0) {
-		hwlog_err("set gsensor offset fail,err=%d\n", pkg_mcu.errno);
-		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
-			       "set gsensor offset fail\n");
+	if (ret == 0) {
+		/*a short item means the nv layout differs from this driver*/
+		hwlog_info("gsensor nv valid_size=%u\n", user_info.valid_size);
+		/*copy to gsensor_offset by pass*/
+		memcpy(gsensor_offset, user_info.nv_data,
+		       sizeof(gsensor_offset));
+		hwlog_info
+		    ("nve_direct_access read gsensor_offset_sen (%d %d %d %d %d %d)\n",
+		     gsensor_offset[0], gsensor_offset[1], gsensor_offset[2],
+		     gsensor_offset[3], gsensor_offset[4], gsensor_offset[5]);
+		hwlog_info
+		("nve_direct_access read gsensor_xis_angle (%d %d %d %d %d %d %d %d %d)\n",
+			gsensor_offset[6],gsensor_offset[7],gsensor_offset[8],gsensor_offset[9],gsensor_offset[10],
+			gsensor_offset[11],gsensor_offset[12],gsensor_offset[13],gsensor_offset[14]);
+		ret = send_gsensor_offset_to_mcu(gsensor_offset, "nv");
+		if (ret == 0) {
+			first_start_flag = 1;
+			return 0;
+		}
 	} else {
-		hwlog_info("send gsensor offset data to mcu success\n");
+		hwlog_err("nve_direct_access read error(%d)\n", ret);
 	}
-	return 0;
+
+	/*uncalibrated nv or rejected data: run uncalibrated instead of not at all,
+	  give up after 3 ioctl calls so the enable path is not delayed forever*/
+	acc_offset_try++;
+	hwlog_err("use default gsensor offset,try %d\n", acc_offset_try);
+	ret = send_gsensor_offset_to_mcu(zero_offset, "default");
+	if (ret == 0 || acc_offset_try >= 3)
+		first_start_flag = 1;
+	return ret;
 }
 
 /*******************************************************************************
@@ -1493,7 +1512,7 @@ int write_gsensor_offset_to_nv(char *temp)
 	user_info.nv_name[sizeof(user_info.nv_name) - 1] = '\0';
 
 	/*copy to nv by pass*/
-	memcpy(user_info.nv_data, temp, sizeof(user_info.nv_data));
+	memcpy(user_info.nv_data, temp, ACC_OFFSET_NV_SIZE);
 	ret = hisi_nve_direct_access(&user_info);
 	if (ret != 0) {
 		hwlog_err("nve_direct_access write error(%d)\n", ret);
@@ -1595,63 +1614,87 @@ int write_gyro_sensor_offset_to_nv(char *temp, int length)
 	return ret;
 }
 
+static int send_mag_calibrate_data_to_mcu(const uint8_t *data, int len,
+					  const char *source)
+{
+	write_info_t pkg_ap;
+	read_info_t pkg_mcu;
+	int ret = 0;
+
+	memset(&pkg_ap, 0, sizeof(pkg_ap));
+	memset(&pkg_mcu, 0, sizeof(pkg_mcu));
+	pkg_ap.tag = TAG_MAG;
+	pkg_ap.cmd = CMD_MAG_SET_CALIBRATE_TO_MCU_REQ;
+	pkg_ap.wr_buf = data;
+	pkg_ap.wr_len = len;
+	ret = write_customize_cmd(&pkg_ap, &pkg_mcu);
+	if (ret != 0) {
+		hwlog_err("set mag_sensor data failed, ret = %d!,source=%s\n",
+			  ret, source);
+		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
+			       "set mag_sensor data failed\n");
+		return ret;
+	}
+
+	if (pkg_mcu.errno != 0) {
+		hwlog_err("set mag offset fail,err=%d,source=%s\n",
+			  pkg_mcu.errno, source);
+		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
+			       "set mag offset fail\n");
+		return -EIO;
+	}
+
+	hwlog_info("send mag_sensor data %d, %d, %d,source=%s to mcu success\n",
+		   *((const uint32_t *) data),
+		   *((const uint32_t *) data + 1),
+		   *((const uint32_t *) data + 2), source);
+	return 0;
+}
+
 int read_mag_calibrate_data_from_nv(void)
 {
 	int ret = 0;
+	int calib_len = 0;
+	uint8_t zero_calib[MAX_MAG_AKM_CALIBRATE_DATA_LENGTH] = { 0 };
+	uint8_t *cache = NULL;
 	struct hisi_nve_info_user user_info;
-	write_info_t pkg_ap;
-	read_info_t pkg_mcu;
+
 	memset(&user_info, 0, sizeof(user_info));
-	memset(&pkg_ap, 0, sizeof(pkg_ap));
-	memset(&pkg_mcu, 0, sizeof(pkg_mcu));
 	/*read from nv*/
 	user_info.nv_operation = NV_READ_TAG;
 	user_info.nv_number = MAG_CALIBRATE_DATA_NV_NUM;
 	if (1 == akm_cal_algo) {
 		user_info.valid_size = MAG_AKM_CALIBRATE_DATA_NV_SIZE;
+		calib_len = MAG_AKM_CALIBRATE_DATA_NV_SIZE;
+		cache = msensor_akm_calibrate_data;
 	} else {
 		user_info.valid_size = MAG_CALIBRATE_DATA_NV_SIZE;
+		calib_len = MAG_CALIBRATE_DATA_NV_SIZE;
+		cache = msensor_calibrate_data;
 	}
 	strncpy(user_info.nv_name, "msensor", sizeof(user_info.nv_name));
 	user_info.nv_name[sizeof(user_info.nv_name) - 1] = '\0';
 	ret = hisi_nve_direct_access(&user_info);
-	if (ret != 0) {
+	if (ret == 0) {
+		/*send to mcu*/
+		hwlog_info("mag nv valid_size=%u\n", user_info.valid_size);
+		ret = send_mag_calibrate_data_to_mcu(user_info.nv_data,
+						    calib_len, "nv");
+		if (ret == 0) {
+			/*only cache accepted data, it is replayed after recovery*/
+			memcpy(cache, user_info.nv_data, calib_len);
+			return 0;
+		}
+	} else {
 		hwlog_err("nve_direct_access read error(%d)\n", ret);
-		return -1;
-	}
-	/*send to mcu*/
-	pkg_ap.tag = TAG_MAG;
-	pkg_ap.cmd = CMD_MAG_SET_CALIBRATE_TO_MCU_REQ;
-	pkg_ap.wr_buf = &user_info.nv_data;
-	if (1 == akm_cal_algo) {
-		pkg_ap.wr_len = MAG_AKM_CALIBRATE_DATA_NV_SIZE;
-		memcpy(&msensor_akm_calibrate_data, pkg_ap.wr_buf,
-		       sizeof(msensor_akm_calibrate_data));
-	} else {
-		pkg_ap.wr_len = MAG_CALIBRATE_DATA_NV_SIZE;
-		memcpy(&msensor_calibrate_data, pkg_ap.wr_buf,
-		       sizeof(msensor_calibrate_data));
-	}
-	ret = write_customize_cmd(&pkg_ap, &pkg_mcu);
-	if (ret != 0) {
-		hwlog_err("set mag_sensor data failed, ret = %d!\n", ret);
-		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
-			       "set mag_sensor data failed\n");
-		return -1;
 	}
 
-	if (pkg_mcu.errno != 0) {
-		hwlog_err("set mag offset fail,err=%d\n", pkg_mcu.errno);
-		__dmd_log_report(DSM_SHB_ERR_IOM7_CFG_DATA, __func__,
-			       "set mag offset fail\n");
-	} else {
-		hwlog_info("send mag_sensor data %d, %d, %d to mcu success\n",
-			   *((uint32_t *) pkg_ap.wr_buf),
-			   *((uint32_t *) pkg_ap.wr_buf + 1),
-			   *((uint32_t *) pkg_ap.wr_buf + 2));
-	}
-
-	return 0;
+	/*uncalibrated nv or rejected data: report uncalibrated instead of not at all*/
+	hwlog_err("use default mag calibrate data\n");
+	ret = send_mag_calibrate_data_to_mcu(zero_calib, calib_len, "default");
+	if (ret == 0)
+		memcpy(cache, zero_calib, calib_len);
+	return ret;
 }
 
 int write_magsensor_calibrate_data_to_nv(const char *src)
