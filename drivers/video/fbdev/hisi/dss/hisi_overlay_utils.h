@@ -125,6 +125,9 @@ int hisi_overlay_pan_display(struct hisi_fb_data_type *hisifd);
 int hisi_ov_online_play(struct hisi_fb_data_type *hisifd, void __user *argp);
 int hisi_ov_offline_play(struct hisi_fb_data_type *hisifd, void __user *argp);
 int hisi_ov_copybit_play(struct hisi_fb_data_type *hisifd, void __user *argp);
+void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
+	dss_overlay_t *pov_req, dss_overlay_block_t *blocks);
+void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd);
 int hisi_overlay_ioctl_handler(struct hisi_fb_data_type *hisifd,
 	uint32_t cmd, void __user *argp);
 

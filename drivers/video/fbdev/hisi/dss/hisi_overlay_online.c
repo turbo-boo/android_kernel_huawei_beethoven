@@ -23,7 +23,8 @@
  * (1K aligned) and rows are only 16-pixel aligned, unlike gralloc's 64-pixel rows
  * and 4K body offset. Derive the real layout from the first header entry. The DSS
  * needs 64-byte aligned header rows, so narrower headers are re-strided into a
- * shadow buffer once the acquire fence has signalled.
+ * shadow buffer once the acquire fence has signalled. The online and offline
+ * composers run concurrently, so each keeps its own shadow state.
  */
 #define AFBC_SHADOW_SLOTS	8
 #define AFBC_SHADOW_SLOT_SIZE	(SZ_256K + SZ_32K)
@@ -34,20 +35,29 @@ struct afbc_shadow_job {
 	uint32_t row, pitch, rows, hdr, iova;
 };
 
-static struct ion_handle *afbc_shadow_handle;
-static void *afbc_shadow_va;
-static uint32_t afbc_shadow_iova;
-static uint32_t afbc_shadow_next;
-static struct afbc_shadow_job afbc_shadow_jobs[AFBC_SHADOW_SLOTS];
-static uint32_t afbc_shadow_njobs;
+struct afbc_shadow {
+	struct ion_handle *handle;
+	void *va;
+	uint32_t iova;
+	uint32_t next;
+	struct afbc_shadow_job jobs[AFBC_SHADOW_SLOTS];
+	uint32_t njobs;
+};
 
-static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd)
+static struct afbc_shadow afbc_shadows[2];
+
+static struct afbc_shadow *hisi_afbc_shadow_get(struct hisi_fb_data_type *hisifd)
+{
+	return &afbc_shadows[hisifd->index == AUXILIARY_PANEL_IDX];
+}
+
+static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd, struct afbc_shadow *sh)
 {
 	struct iommu_map_format fmt;
 	struct ion_handle *handle;
 	void *va;
 
-	if (afbc_shadow_handle)
+	if (sh->handle)
 		return true;
 
 	handle = ion_alloc(hisifd->ion_client, AFBC_SHADOW_SLOTS * AFBC_SHADOW_SLOT_SIZE,
@@ -61,9 +71,9 @@ static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd)
 	if (ion_map_iommu(hisifd->ion_client, handle, &fmt))
 		goto err_unmap;
 
-	afbc_shadow_va = va;
-	afbc_shadow_iova = fmt.iova_start;
-	afbc_shadow_handle = handle;
+	sh->va = va;
+	sh->iova = fmt.iova_start;
+	sh->handle = handle;
 	return true;
 
 err_unmap:
@@ -73,14 +83,15 @@ err_free:
 	return false;
 }
 
-static void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
+void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
 {
+	struct afbc_shadow *sh = hisi_afbc_shadow_get(hisifd);
 	struct sg_mapping_iter miter;
 	struct sg_table *table;
 	uint32_t j, off, n, len;
 
-	for (j = 0; j < afbc_shadow_njobs; j++) {
-		struct afbc_shadow_job *job = &afbc_shadow_jobs[j];
+	for (j = 0; j < sh->njobs; j++) {
+		struct afbc_shadow_job *job = &sh->jobs[j];
 
 		table = ion_sg_table(hisifd->ion_client, job->src);
 		if (!IS_ERR_OR_NULL(table)) {
@@ -110,12 +121,13 @@ static void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
 		}
 		ion_free(hisifd->ion_client, job->src);
 	}
-	afbc_shadow_njobs = 0;
+	sh->njobs = 0;
 }
 
-static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
+void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 	dss_overlay_t *pov_req, dss_overlay_block_t *blocks)
 {
+	struct afbc_shadow *sh = hisi_afbc_shadow_get(hisifd);
 	struct ion_handle *handle;
 	struct sg_table *table;
 	struct afbc_shadow_job *job;
@@ -123,9 +135,9 @@ static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 	void *va;
 
 	/* drop jobs left behind by a frame that failed before its fence wait */
-	for (i = 0; i < afbc_shadow_njobs; i++)
-		ion_free(hisifd->ion_client, afbc_shadow_jobs[i].src);
-	afbc_shadow_njobs = 0;
+	for (i = 0; i < sh->njobs; i++)
+		ion_free(hisifd->ion_client, sh->jobs[i].src);
+	sh->njobs = 0;
 
 	for (m = 0; m < pov_req->ov_block_nums; m++) {
 		for (i = 0; i < blocks[m].layer_nums; i++) {
@@ -162,29 +174,29 @@ static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 				(bw * AFBC_BLOCK_ALIGN < layer->src_rect.x + layer->src_rect.w))
 				goto put;
 			/* a layer split across overlay blocks shares one shadow copy */
-			for (slot = 0; slot < afbc_shadow_njobs; slot++)
-				if (afbc_shadow_jobs[slot].hdr == layer->img.afbc_header_addr)
+			for (slot = 0; slot < sh->njobs; slot++)
+				if (sh->jobs[slot].hdr == layer->img.afbc_header_addr)
 					break;
-			if (slot < afbc_shadow_njobs) {
-				job = &afbc_shadow_jobs[slot];
+			if (slot < sh->njobs) {
+				job = &sh->jobs[slot];
 				ion_free(hisifd->ion_client, handle);
 				goto apply;
 			}
-			if ((afbc_shadow_njobs == AFBC_SHADOW_SLOTS) || !hisi_afbc_shadow_init(hisifd))
+			if ((sh->njobs == AFBC_SHADOW_SLOTS) || !hisi_afbc_shadow_init(hisifd, sh))
 				goto put;
-			job = &afbc_shadow_jobs[afbc_shadow_njobs];
+			job = &sh->jobs[sh->njobs];
 			job->row = bw * AFBC_HEADER_STRIDE_BLOCK;
 			job->pitch = ALIGN(job->row, AFBC_HEADER_STRIDE_ALIGN);
 			job->rows = bh;
 			if (job->pitch * job->rows > AFBC_SHADOW_SLOT_SIZE)
 				goto put;
 
-			slot = afbc_shadow_next++ % AFBC_SHADOW_SLOTS;
-			job->dst = afbc_shadow_va + slot * AFBC_SHADOW_SLOT_SIZE;
-			job->iova = afbc_shadow_iova + slot * AFBC_SHADOW_SLOT_SIZE;
+			slot = sh->next++ % AFBC_SHADOW_SLOTS;
+			job->dst = sh->va + slot * AFBC_SHADOW_SLOT_SIZE;
+			job->iova = sh->iova + slot * AFBC_SHADOW_SLOT_SIZE;
 			job->hdr = layer->img.afbc_header_addr;
 			job->src = handle;
-			afbc_shadow_njobs++;
+			sh->njobs++;
 apply:
 			layer->img.width = bw * AFBC_BLOCK_ALIGN;
 			layer->img.afbc_header_addr = job->iova;

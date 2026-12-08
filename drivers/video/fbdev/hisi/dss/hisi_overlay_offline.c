@@ -302,7 +302,7 @@ static void hisi_offline_clear(struct hisi_fb_data_type *hisifd,
 
 		if (reset) {
 			if (g_debug_ovl_offline_composer_hold) {
-				mdelay(HISI_DSS_COMPOSER_HOLD_TIME);
+				msleep(HISI_DSS_COMPOSER_HOLD_TIME);
 			}
 
 			hisi_cmdlist_config_reset(hisifd, pov_req, cmdlist_idxs);
@@ -384,6 +384,7 @@ static int hisi_get_ov_data_from_user(struct hisi_fb_data_type *hisifd,
 		pov_h_block_infos = NULL;
 		return -EINVAL;
 	}
+	hisi_afbc_fix_payload_addr(hisifd, pov_req, pov_h_block_infos);
 	pov_req->ov_block_infos_ptr = (uint64_t)pov_h_block_infos;
 
 	return ret;
@@ -864,6 +865,7 @@ int hisi_ov_offline_play(struct hisi_fb_data_type *hisifd, void __user *argp)
 	}
 
 	hisifb_buf_sync_handle_offline(hisifd, pov_req);
+	hisi_afbc_shadow_copy(hisifd);
 
 	up(&(hisifd->cmdlist_info->cmdlist_wb_common_sem));
 
