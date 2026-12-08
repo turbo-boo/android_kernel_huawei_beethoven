@@ -2005,11 +2005,11 @@ int hisi_dss_rdma_config(struct hisi_fb_data_type *hisifd, int ovl_idx,
 		mm_base_0 -= MMBUF_BASE;
 		mm_base_1 -= MMBUF_BASE;
 
-		if ((layer->img.width & (AFBC_HEADER_ADDR_ALIGN - 1)) ||
+		if ((layer->img.width & (AFBC_BLOCK_ALIGN - 1)) ||
 			(layer->img.height & (AFBC_BLOCK_ALIGN - 1))) {
 			HISI_FB_ERR("layer%d img width(%d) is not %d bytes aligned, or "
 				"img heigh(%d) is not %d bytes aligned!\n",
-				layer->layer_idx, layer->img.width, AFBC_HEADER_ADDR_ALIGN,
+				layer->layer_idx, layer->img.width, AFBC_BLOCK_ALIGN,
 				layer->img.height, AFBC_BLOCK_ALIGN);
 			return -EINVAL;
 		}
@@ -2106,7 +2106,8 @@ int hisi_dss_rdma_config(struct hisi_fb_data_type *hisifd, int ovl_idx,
 		afbc_rect.right = ALIGN_UP(new_src_rect.x + new_src_rect.w, AFBC_HEADER_ADDR_ALIGN) - 1;
 
 		//header
-		afbc_header_stride = (layer->img.width / AFBC_BLOCK_ALIGN) * AFBC_HEADER_STRIDE_BLOCK;
+		afbc_header_stride = ALIGN((layer->img.width / AFBC_BLOCK_ALIGN) * AFBC_HEADER_STRIDE_BLOCK,
+			AFBC_HEADER_STRIDE_ALIGN);
 		afbc_header_pointer_offset = (afbc_rect.top / AFBC_BLOCK_ALIGN) * afbc_header_stride +
 			(afbc_rect.left / AFBC_BLOCK_ALIGN) * AFBC_HEADER_STRIDE_BLOCK;
 		afbc_header_addr = layer->img.afbc_header_addr + afbc_header_pointer_offset;

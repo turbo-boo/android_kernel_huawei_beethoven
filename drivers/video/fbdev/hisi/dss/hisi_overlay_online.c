@@ -12,18 +12,120 @@
 */
 
 #include <linux/highmem.h>
+#include <linux/scatterlist.h>
+#include <linux/sizes.h>
 #include <asm/cacheflush.h>
 #include "hisi_overlay_utils.h"
 #include "hisi_dpe_utils.h"
 
-/* Vulkan AFBC images start the body right after the header, not at gralloc's 4K offset; follow the header. */
+/*
+ * Vulkan AFBC images use a tight layout: the body starts right after the header
+ * (1K aligned) and rows are only 16-pixel aligned, unlike gralloc's 64-pixel rows
+ * and 4K body offset. Derive the real layout from the first header entry. The DSS
+ * needs 64-byte aligned header rows, so narrower headers are re-strided into a
+ * shadow buffer once the acquire fence has signalled.
+ */
+#define AFBC_SHADOW_SLOTS	8
+#define AFBC_SHADOW_SLOT_SIZE	(SZ_256K + SZ_32K)
+
+struct afbc_shadow_job {
+	struct ion_handle *src;
+	void *dst;
+	uint32_t row, pitch, rows, hdr, iova;
+};
+
+static struct ion_handle *afbc_shadow_handle;
+static void *afbc_shadow_va;
+static uint32_t afbc_shadow_iova;
+static uint32_t afbc_shadow_next;
+static struct afbc_shadow_job afbc_shadow_jobs[AFBC_SHADOW_SLOTS];
+static uint32_t afbc_shadow_njobs;
+
+static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd)
+{
+	struct iommu_map_format fmt;
+	struct ion_handle *handle;
+	void *va;
+
+	if (afbc_shadow_handle)
+		return true;
+
+	handle = ion_alloc(hisifd->ion_client, AFBC_SHADOW_SLOTS * AFBC_SHADOW_SLOT_SIZE,
+		PAGE_SIZE, ION_HEAP(ION_SYSTEM_HEAP_ID), 0);
+	if (IS_ERR_OR_NULL(handle))
+		return false;
+	va = ion_map_kernel(hisifd->ion_client, handle);
+	if (IS_ERR_OR_NULL(va))
+		goto err_free;
+	memset(&fmt, 0, sizeof(fmt));
+	if (ion_map_iommu(hisifd->ion_client, handle, &fmt))
+		goto err_unmap;
+
+	afbc_shadow_va = va;
+	afbc_shadow_iova = fmt.iova_start;
+	afbc_shadow_handle = handle;
+	return true;
+
+err_unmap:
+	ion_unmap_kernel(hisifd->ion_client, handle);
+err_free:
+	ion_free(hisifd->ion_client, handle);
+	return false;
+}
+
+static void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
+{
+	struct sg_mapping_iter miter;
+	struct sg_table *table;
+	uint32_t j, off, n, len;
+
+	for (j = 0; j < afbc_shadow_njobs; j++) {
+		struct afbc_shadow_job *job = &afbc_shadow_jobs[j];
+
+		table = ion_sg_table(hisifd->ion_client, job->src);
+		if (!IS_ERR_OR_NULL(table)) {
+			off = 0;
+			sg_miter_start(&miter, table->sgl, table->nents, SG_MITER_FROM_SG | SG_MITER_ATOMIC);
+			while ((off < job->row * job->rows) && sg_miter_next(&miter)) {
+				__flush_dcache_area(miter.addr, miter.length);
+				for (n = 0; (n < miter.length) && (off < job->row * job->rows); n += len, off += len) {
+					len = min_t(uint32_t, miter.length - n, job->row - off % job->row);
+					memcpy(job->dst + off / job->row * job->pitch + off % job->row,
+						miter.addr + n, len);
+				}
+			}
+			sg_miter_stop(&miter);
+			/* padding blocks decode as solid, so no payload is fetched for them */
+			for (n = 0; n < job->rows; n++) {
+				uint32_t *e = job->dst + n * job->pitch;
+				uint32_t k;
+
+				memset((void *)e + job->row, 0, job->pitch - job->row);
+				/* body offsets are relative to the header base, which moved */
+				for (k = 0; k < job->row / sizeof(uint32_t); k += 4)
+					if (e[k])
+						e[k] += job->hdr - job->iova;
+			}
+			__flush_dcache_area(job->dst, job->pitch * job->rows);
+		}
+		ion_free(hisifd->ion_client, job->src);
+	}
+	afbc_shadow_njobs = 0;
+}
+
 static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 	dss_overlay_t *pov_req, dss_overlay_block_t *blocks)
 {
 	struct ion_handle *handle;
 	struct sg_table *table;
-	uint32_t m, i, off0, hdr_size;
+	struct afbc_shadow_job *job;
+	uint32_t m, i, off0, hdr_size, bw, bh, slot;
 	void *va;
+
+	/* drop jobs left behind by a frame that failed before its fence wait */
+	for (i = 0; i < afbc_shadow_njobs; i++)
+		ion_free(hisifd->ion_client, afbc_shadow_jobs[i].src);
+	afbc_shadow_njobs = 0;
 
 	for (m = 0; m < pov_req->ov_block_nums; m++) {
 		for (i = 0; i < blocks[m].layer_nums; i++) {
@@ -43,12 +145,52 @@ static void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 				off0 = *(uint32_t *)va;
 				kunmap_atomic(va);
 			}
-			ion_free(hisifd->ion_client, handle);
 
-			hdr_size = (layer->img.width / AFBC_BLOCK_ALIGN) *
-				(layer->img.height / AFBC_BLOCK_ALIGN) * AFBC_HEADER_STRIDE_BLOCK;
-			if ((off0 >= hdr_size) && (off0 < layer->img.buf_size))
-				layer->img.afbc_payload_addr = layer->img.afbc_header_addr + off0;
+			if ((off0 >= layer->img.buf_size) || (off0 & (AFBC_PAYLOAD_ADDR_ALIGN_32 - 1)))
+				goto put;
+			bh = layer->img.height / AFBC_BLOCK_ALIGN;
+			for (bw = layer->img.width / AFBC_BLOCK_ALIGN; bw > 0; bw--) {
+				hdr_size = ALIGN(bw * bh * AFBC_HEADER_STRIDE_BLOCK, AFBC_PAYLOAD_ADDR_ALIGN_32);
+				if (hdr_size <= off0)
+					break;
+			}
+			if (!bw)
+				goto put;
+			layer->img.afbc_payload_addr = layer->img.afbc_header_addr + off0;
+
+			if ((hdr_size != off0) || (bw * AFBC_BLOCK_ALIGN >= layer->img.width) ||
+				(bw * AFBC_BLOCK_ALIGN < layer->src_rect.x + layer->src_rect.w))
+				goto put;
+			/* a layer split across overlay blocks shares one shadow copy */
+			for (slot = 0; slot < afbc_shadow_njobs; slot++)
+				if (afbc_shadow_jobs[slot].hdr == layer->img.afbc_header_addr)
+					break;
+			if (slot < afbc_shadow_njobs) {
+				job = &afbc_shadow_jobs[slot];
+				ion_free(hisifd->ion_client, handle);
+				goto apply;
+			}
+			if ((afbc_shadow_njobs == AFBC_SHADOW_SLOTS) || !hisi_afbc_shadow_init(hisifd))
+				goto put;
+			job = &afbc_shadow_jobs[afbc_shadow_njobs];
+			job->row = bw * AFBC_HEADER_STRIDE_BLOCK;
+			job->pitch = ALIGN(job->row, AFBC_HEADER_STRIDE_ALIGN);
+			job->rows = bh;
+			if (job->pitch * job->rows > AFBC_SHADOW_SLOT_SIZE)
+				goto put;
+
+			slot = afbc_shadow_next++ % AFBC_SHADOW_SLOTS;
+			job->dst = afbc_shadow_va + slot * AFBC_SHADOW_SLOT_SIZE;
+			job->iova = afbc_shadow_iova + slot * AFBC_SHADOW_SLOT_SIZE;
+			job->hdr = layer->img.afbc_header_addr;
+			job->src = handle;
+			afbc_shadow_njobs++;
+apply:
+			layer->img.width = bw * AFBC_BLOCK_ALIGN;
+			layer->img.afbc_header_addr = job->iova;
+			continue;
+put:
+			ion_free(hisifd->ion_client, handle);
 		}
 	}
 }
@@ -127,6 +269,7 @@ int hisi_check_vsync_timediff(struct hisi_fb_data_type *hisifd, dss_overlay_t *p
 		HISI_FB_ERR("fb%d, hisifb_buf_sync_handle failed! ret=%d\n", hisifd->index, ret);
 		return -1;
 	}
+	hisi_afbc_shadow_copy(hisifd);
 
 	timestamp = 4000000;
 	if (g_dss_version_tag == FB_ACCEL_HI625x) {
@@ -689,6 +832,7 @@ int hisi_ov_online_play(struct hisi_fb_data_type *hisifd, void __user *argp)
 				HISI_FB_ERR("fb%d, hisifb_buf_sync_handle failed! ret=%d\n", hisifd->index, ret);
 				goto err_return;
 			}
+			hisi_afbc_shadow_copy(hisifd);
 		}
 	} else {
 		if (!vsync_time_checked) {
