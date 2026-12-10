@@ -31,6 +31,10 @@ oal_uint32                  g_ul_max_deep_sleep_time = 0;        //?????????????
 oal_uint32                  g_ul_need_restart = OAL_FALSE;
 oal_uint32                  g_ul_frw_open = OAL_FALSE;  //????timer????????????????
 oal_uint32                  g_ul_frw_timer_running = 0; //timer????????
+oal_uint32                  g_ul_frw_kicked = OAL_FALSE; /* a timer was armed while the sys timer was not pending */
+
+/* longest sleep of the sys timer when no frw timer is armed */
+#define FRW_TIMER_IDLE_TIME     1000
 
 
 #ifdef _PRE_DEBUG_MODE
@@ -93,22 +97,72 @@ oal_void  frw_timer_sys_stop(void)
 
 
 
-oal_void  frw_timer_sys_restart(void)
+oal_void  frw_timer_sys_restart(oal_uint32 ul_delay)
 {
     oal_spin_lock_bh(&g_st_sys_timer_spinlock);
 
     /*Only restart when TRUE*/
     if(OAL_TRUE==g_ul_frw_open)
     {
+        if (OAL_TRUE == g_ul_frw_kicked)
+        {
+            ul_delay = FRW_TIMER_DEFAULT_TIME;
+            g_ul_frw_kicked = OAL_FALSE;
+        }
         #ifdef _PRE_FRW_TIMER_BIND_CPU
-            oal_timer_start_on(&g_st_timer, FRW_TIMER_DEFAULT_TIME, 0);
+            oal_timer_start_on(&g_st_timer, ul_delay, 0);
         #else
-            oal_timer_start(&g_st_timer, FRW_TIMER_DEFAULT_TIME);
+            oal_timer_start(&g_st_timer, ul_delay);
         #endif
     }
 
     oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
 
+}
+
+/* 32-bit wrapped millisecond subtraction; OAL_TIME_GET_RUNTIME() is not wrap-safe. */
+OAL_STATIC OAL_INLINE oal_uint32  frw_timer_elapsed_ms(oal_uint32 ul_start, oal_uint32 ul_end)
+{
+    return ul_end - ul_start;
+}
+
+/* Bring the sys timer forward when a frw timer now expires before it fires. */
+OAL_STATIC oal_void  frw_timer_sys_kick(oal_uint32 ul_timeout)
+{
+    oal_ulong ul_expires = jiffies + msecs_to_jiffies(OAL_MAX(ul_timeout, FRW_TIMER_DEFAULT_TIME));
+
+    oal_spin_lock_bh(&g_st_sys_timer_spinlock);
+    if (OAL_TRUE == g_ul_frw_open)
+    {
+#ifdef _PRE_FRW_TIMER_BIND_CPU
+        /*
+         * Take ownership before re-arming: the callback re-arms under this
+         * lock, so add_timer_on() never sees a timer that is still queued.
+         */
+        if (oal_timer_delete(&g_st_timer))
+        {
+            if (time_before(g_st_timer.expires, ul_expires))
+                ul_expires = g_st_timer.expires;
+            g_st_timer.expires = ul_expires;
+            add_timer_on(&g_st_timer, 0);
+        }
+        else
+        {
+            /* running timer: let its callback rescan for the new timer */
+            g_ul_frw_kicked = OAL_TRUE;
+        }
+#else
+        if (!timer_pending(&g_st_timer))
+        {
+            g_ul_frw_kicked = OAL_TRUE;
+        }
+        else if (time_after(g_st_timer.expires, ul_expires))
+        {
+            mod_timer(&g_st_timer, ul_expires);
+        }
+#endif
+    }
+    oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
 }
 
 
@@ -142,15 +196,20 @@ oal_void  frw_timer_exit(oal_void)
 
 oal_void  frw_timer_restart(oal_void)
 {
+    oal_spin_lock_bh(&g_st_sys_timer_spinlock);
+
     /* ??????????*/
     if(OAL_FALSE == g_ul_need_restart)
     {
+        oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
         return;
     }
 
     oal_timer_start(&g_st_timer, FRW_TIMER_DEFAULT_TIME);
 
     g_ul_need_restart = OAL_FALSE;
+
+    oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
 }
 
 
@@ -158,12 +217,15 @@ oal_void  frw_timer_restart(oal_void)
 oal_void  frw_timer_stop(oal_void)
 {
     /* stop frw sys timer,record the stop time for restart timer to recalculate timestamp*/
+    oal_spin_lock_bh(&g_st_sys_timer_spinlock);
+
     g_ul_stop_timestamp = (oal_uint32)OAL_TIME_GET_STAMP_MS();
 
     oal_timer_delete(&g_st_timer);
 
     g_ul_need_restart = OAL_TRUE;
 
+    oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
 }
 
 
@@ -473,6 +535,7 @@ oal_void  frw_timer_create_timer(
     }
 
     oal_spin_unlock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
+    frw_timer_sys_kick(ul_timeout);
 
     return;
 }
@@ -557,6 +620,7 @@ oal_void  frw_timer_restart_timer(frw_timeout_stru *pst_timeout, oal_uint32 ul_t
     pst_timeout->en_is_periodic     = en_is_periodic;
     pst_timeout->en_is_enabled      = OAL_TRUE;
     pst_timeout->en_is_deleting     = OAL_FALSE;
+    frw_timer_sys_kick(ul_timeout);
 }
 
 
@@ -572,6 +636,15 @@ oal_void  frw_timer_stop_timer(frw_timeout_stru *pst_timeout)
     pst_timeout->en_is_enabled = OAL_FALSE;
 }
 
+/* ms until the earliest armed timer expires, 0 if one is already due */
+OAL_STATIC oal_uint32  frw_timer_next_delay(oal_void)
+{
+    oal_dlist_head_stru *pst_entry;
+    frw_timeout_stru    *pst_timer;
+    oal_uint32           ul_now = (oal_uint32)OAL_TIME_GET_STAMP_MS();
+    oal_uint32           ul_delay = FRW_TIMER_IDLE_TIME;
+    oal_uint32           ul_runtime;
+    oal_uint32           ul_core_id;
 
 oal_uint8 g_uc_timer_pause = OAL_FALSE;
 #if defined(_PRE_FRW_TIMER_BIND_CPU) && defined(CONFIG_NR_CPUS)
@@ -584,6 +657,7 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
     frw_event_stru     *pst_event;
     oal_uint32          ul_core_id = 0;
     oal_uint8           uc_vap_id = 0;
+    oal_uint32          ul_delay;
 
 #ifdef _PRE_DEBUG_MODE
     oal_uint32          ul_time = 0;
@@ -627,6 +701,14 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
        return;
     }
 
+    /* nothing due yet: sleep until the earliest timer instead of polling */
+    ul_delay = frw_timer_next_delay();
+    if (0 != ul_delay)
+    {
+        frw_timer_sys_restart(ul_delay);
+        return;
+    }
+
 /*lint -e539*//*lint -e830*/
 #ifdef _PRE_WLAN_FEATURE_SMP_SUPPORT
     for(ul_core_id = 0; ul_core_id < WLAN_FRW_MAX_NUM_CORES; ul_core_id++)
@@ -638,7 +720,7 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
             if(OAL_FALSE == frw_is_vap_event_queue_empty(ul_core_id, uc_vap_id, FRW_EVENT_TYPE_TIMEOUT))
             {
                 /* ?????????? */
-                frw_timer_sys_restart();
+                frw_timer_sys_restart(FRW_TIMER_DEFAULT_TIME);
                 return ;
             }
 
@@ -647,7 +729,7 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
             if (OAL_UNLIKELY(OAL_PTR_NULL == pst_event_mem))
             {
                 /* ?????????? */
-                frw_timer_sys_restart();
+                frw_timer_sys_restart(FRW_TIMER_DEFAULT_TIME);
                 OAM_ERROR_LOG0(0, OAM_SF_FRW, "{frw_timer_timeout_proc_event:: FRW_EVENT_ALLOC failed!}");
                 return;
             }
@@ -676,7 +758,7 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
 #endif
 /*lint +e539*//*lint +e830*/
     /* ?????????? */
-    frw_timer_sys_restart();
+    frw_timer_sys_restart(FRW_TIMER_DEFAULT_TIME);
 
 }
 
