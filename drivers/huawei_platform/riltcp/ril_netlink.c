@@ -191,7 +191,7 @@ static int ril_netlink_thread(void *data)
         /*netlink thread will block at this semaphone when data speed is
         nomal,only tcp protocol up the sema this thread will go to next
         sentence.*/
-        down(&g_ril_netlink_sync_sema);
+        down_idle(&g_ril_netlink_sync_sema);
 
         if (0 != g_ril_uspace_pid) {
             spin_lock_bh(&deact_info_lock);

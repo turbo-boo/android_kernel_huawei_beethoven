@@ -48,7 +48,7 @@ void dmss_ipi_handler(void)
 int modemddrc_happen(void *arg)
 {
 	printk(KERN_ERR "modemddrc_happen start\n");
-	down(&modemddrc_happen_sem);
+	down_idle(&modemddrc_happen_sem);
 	printk(KERN_ERR "modemddrc_happen goto rdr_system_error\n");
 	rdr_system_error(RDR_MODEM_DMSS_MOD_ID, 0, 0);
 	return 0;

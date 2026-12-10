@@ -748,7 +748,7 @@ static int rdr_sh_thread(void* arg)
     while (1)
     {
         timeout = 2000;
-        down(&rdr_sh_sem);
+        down_idle(&rdr_sh_sem);
 
         if (g_enable_dump)
         {
@@ -787,7 +787,7 @@ static int rdr_exce_thread(void* arg)
 
     while (1)
     {
-        down(&rdr_exce_sem);
+        down_idle(&rdr_exce_sem);
         hwlog_warn(" ==============trigger exception==============\n");
         iom3_need_recovery(SENSORHUB_MODID, SH_FAULT_INTERNELFAULT);
     }

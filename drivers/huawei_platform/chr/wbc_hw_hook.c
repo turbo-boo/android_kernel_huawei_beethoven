@@ -573,7 +573,7 @@ static int chr_web_thread(void *data)
 		if (kthread_should_stop())
 			break;
 
-		down(&g_web_stat_sync_sema);
+		down_idle(&g_web_stat_sync_sema);
 		spin_lock_bh(&g_web_stat_lock);
 		in_proc();
 		out_proc();

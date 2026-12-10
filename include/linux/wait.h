@@ -323,6 +323,19 @@ do {									\
 	__wait_event(wq, condition);					\
 } while (0)
 
+/**
+ * wait_event_idle - wait_event() without adding to the load average
+ * @wq: the waitqueue to wait on
+ * @condition: a C expression for the event to wait for
+ */
+#define wait_event_idle(wq, condition)					\
+do {									\
+	might_sleep();							\
+	if (condition)							\
+		break;							\
+	(void)___wait_event(wq, condition, TASK_IDLE, 0, 0, schedule());\
+} while (0)
+
 #define __io_wait_event(wq, condition)					\
 	(void)___wait_event(wq, condition, TASK_UNINTERRUPTIBLE, 0, 0,	\
 			    io_schedule())

@@ -174,7 +174,7 @@ static int emcom_netlink_thread(void* data)
 		}
 
 		/*netlink thread will block at this semaphone when no data coming.*/
-		down(&g_emcom_netlink_sync_sema);
+		down_idle(&g_emcom_netlink_sync_sema);
 		EMCOM_LOGD("emcom_netlink_thread get sema success!\n");
 
 		do {

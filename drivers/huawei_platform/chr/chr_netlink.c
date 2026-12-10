@@ -153,7 +153,7 @@ static int chr_netlink_thread(void *data)
 		 * is nomal, only tcp protocol up the sema this thread will go
 		 * to next sentence.
 		 */
-		down(&g_chr_netlink_sync_sema);
+		down_idle(&g_chr_netlink_sync_sema);
 
 		if (g_user_space_pid != 0) {
 			spin_lock_bh(&dest_addr_timer_lock);

@@ -36,6 +36,7 @@
 static noinline void __down(struct semaphore *sem);
 static noinline int __down_interruptible(struct semaphore *sem);
 static noinline int __down_killable(struct semaphore *sem);
+static noinline int __down_idle(struct semaphore *sem, long timeout);
 static noinline int __down_timeout(struct semaphore *sem, long timeout);
 static noinline void __up(struct semaphore *sem);
 
@@ -169,6 +170,46 @@ int down_timeout(struct semaphore *sem, long timeout)
 EXPORT_SYMBOL(down_timeout);
 
 /**
+ * down_idle - acquire the semaphore, sleeping without adding to the load average
+ * @sem: the semaphore to be acquired
+ *
+ * Like down(), for threads that wait for rare events most of their life.
+ */
+void down_idle(struct semaphore *sem)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&sem->lock, flags);
+	if (likely(sem->count > 0))
+		sem->count--;
+	else
+		__down_idle(sem, MAX_SCHEDULE_TIMEOUT);
+	raw_spin_unlock_irqrestore(&sem->lock, flags);
+}
+EXPORT_SYMBOL(down_idle);
+
+/**
+ * down_timeout_idle - down_timeout() without adding to the load average
+ * @sem: the semaphore to be acquired
+ * @timeout: how long to wait before failing
+ */
+int down_timeout_idle(struct semaphore *sem, long timeout)
+{
+	unsigned long flags;
+	int result = 0;
+
+	raw_spin_lock_irqsave(&sem->lock, flags);
+	if (likely(sem->count > 0))
+		sem->count--;
+	else
+		result = __down_idle(sem, timeout);
+	raw_spin_unlock_irqrestore(&sem->lock, flags);
+
+	return result;
+}
+EXPORT_SYMBOL(down_timeout_idle);
+
+/**
  * up - release the semaphore
  * @sem: the semaphore to release
  *
@@ -251,6 +292,11 @@ static noinline int __sched __down_killable(struct semaphore *sem)
 static noinline int __sched __down_timeout(struct semaphore *sem, long timeout)
 {
 	return __down_common(sem, TASK_UNINTERRUPTIBLE, timeout);
+}
+
+static noinline int __sched __down_idle(struct semaphore *sem, long timeout)
+{
+	return __down_common(sem, TASK_IDLE, timeout);
 }
 
 static noinline void __sched __up(struct semaphore *sem)

@@ -94,7 +94,7 @@ int long_presspowerkey_happen(void *data)
 {
 	printk(KERN_ERR "long_presspowerkey_happen start\n");
 	while (!kthread_should_stop()) {
-		down(&long_presspowerkey_happen_sem);
+		down_idle(&long_presspowerkey_happen_sem);
 #ifdef CONFIG_HISI_BB
 		if (STAGE_BOOTUP_END != get_boot_keypoint()) {
 			save_log_to_dfx_tempbuffer(AP_S_PRESS6S);
