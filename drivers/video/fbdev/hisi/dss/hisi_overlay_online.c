@@ -27,6 +27,7 @@
  * composers run concurrently, so each keeps its own shadow state. The DSS adds the
  * body offsets to the header pointer without wrapping, so both shadows are reserved
  * before the boot framebuffer, below every buffer that can be rebased onto them.
+ * The buffers belong to the DSS as a whole, not to whichever framebuffer probed
  * first, and are released once the last user unbinds.
  */
 #define AFBC_SHADOW_SLOTS	8
@@ -48,13 +49,35 @@ struct afbc_shadow {
 };
 
 static struct afbc_shadow afbc_shadows[2];
+static struct ion_client *afbc_shadow_client;
+static uint32_t afbc_shadow_users;
 
 static struct afbc_shadow *hisi_afbc_shadow_get(struct hisi_fb_data_type *hisifd)
 {
 	return &afbc_shadows[hisifd->index == AUXILIARY_PANEL_IDX];
 }
 
-static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd, struct afbc_shadow *sh)
+static void hisi_afbc_shadow_free(struct afbc_shadow *sh)
+{
+	uint32_t i;
+
+	for (i = 0; i < sh->njobs; i++)
+		ion_free(afbc_shadow_client, sh->jobs[i].src);
+	sh->njobs = 0;
+	sh->next = 0;
+
+	if (!sh->handle)
+		return;
+
+	ion_unmap_iommu(afbc_shadow_client, sh->handle);
+	ion_unmap_kernel(afbc_shadow_client, sh->handle);
+	ion_free(afbc_shadow_client, sh->handle);
+	sh->handle = NULL;
+	sh->va = NULL;
+	sh->iova = 0;
+}
+
+static bool hisi_afbc_shadow_init(struct afbc_shadow *sh)
 {
 	struct iommu_map_format fmt;
 	struct ion_handle *handle;
@@ -62,16 +85,18 @@ static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd, struct afbc_
 
 	if (sh->handle)
 		return true;
+	if (!afbc_shadow_client)
+		return false;
 
-	handle = ion_alloc(hisifd->ion_client, AFBC_SHADOW_SLOTS * AFBC_SHADOW_SLOT_SIZE,
+	handle = ion_alloc(afbc_shadow_client, AFBC_SHADOW_SLOTS * AFBC_SHADOW_SLOT_SIZE,
 		PAGE_SIZE, ION_HEAP(ION_SYSTEM_HEAP_ID), 0);
 	if (IS_ERR_OR_NULL(handle))
 		return false;
-	va = ion_map_kernel(hisifd->ion_client, handle);
+	va = ion_map_kernel(afbc_shadow_client, handle);
 	if (IS_ERR_OR_NULL(va))
 		goto err_free;
 	memset(&fmt, 0, sizeof(fmt));
-	if (ion_map_iommu(hisifd->ion_client, handle, &fmt))
+	if (ion_map_iommu(afbc_shadow_client, handle, &fmt))
 		goto err_unmap;
 
 	sh->va = va;
@@ -80,10 +105,50 @@ static bool hisi_afbc_shadow_init(struct hisi_fb_data_type *hisifd, struct afbc_
 	return true;
 
 err_unmap:
-	ion_unmap_kernel(hisifd->ion_client, handle);
+	ion_unmap_kernel(afbc_shadow_client, handle);
 err_free:
-	ion_free(hisifd->ion_client, handle);
+	ion_free(afbc_shadow_client, handle);
 	return false;
+}
+
+int hisi_afbc_shadow_bind(void)
+{
+	if (!afbc_shadow_client) {
+		afbc_shadow_client = hisi_ion_client_create("hisi_afbc_shadow");
+		if (IS_ERR_OR_NULL(afbc_shadow_client)) {
+			afbc_shadow_client = NULL;
+			return -ENOMEM;
+		}
+	}
+	afbc_shadow_users++;
+	return 0;
+}
+
+void hisi_afbc_shadow_unbind(void)
+{
+	if (!afbc_shadow_users)
+		return;
+	if (--afbc_shadow_users)
+		return;
+
+	hisi_afbc_shadow_free(&afbc_shadows[0]);
+	hisi_afbc_shadow_free(&afbc_shadows[1]);
+	ion_client_destroy(afbc_shadow_client);
+	afbc_shadow_client = NULL;
+}
+
+void hisi_afbc_shadow_reserve(struct hisi_fb_data_type *hisifd)
+{
+	uint32_t i;
+
+	for (i = 0; i < ARRAY_SIZE(afbc_shadows); i++) {
+		if (hisi_afbc_shadow_init(&afbc_shadows[i]))
+			continue;
+		HISI_FB_ERR("fb%d, failed to reserve afbc shadow %u\n", hisifd->index, i);
+		hisi_afbc_shadow_free(&afbc_shadows[0]);
+		hisi_afbc_shadow_free(&afbc_shadows[1]);
+		return;
+	}
 }
 
 void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)

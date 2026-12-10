@@ -2344,6 +2344,9 @@ static int hisi_fb_remove(struct platform_device *pdev)
 	if (hisifd->debug_unregister)
 		hisifd->debug_unregister(hisifd->pdev);
 
+	/* the shadows may outlive this framebuffer, so only the last user frees them */
+	hisi_afbc_shadow_unbind();
+
 	HISI_FB_DEBUG("fb%d, -.\n", hisifd->index);
 
 	return 0;
