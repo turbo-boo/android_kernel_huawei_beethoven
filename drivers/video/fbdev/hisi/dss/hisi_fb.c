@@ -1714,10 +1714,16 @@ static int hisi_fb_register(struct hisi_fb_data_type *hisifd)
 	}
 	hisifd->ion_handle = NULL;
 	memset(&hisifd->iommu_format, 0, sizeof(struct iommu_map_format));
+	if (hisi_afbc_shadow_bind()) {
+		HISI_FB_ERR("fb%d, failed to bind afbc shadow!\n", hisifd->index);
+		return -ENOMEM;
+	}
+	hisi_afbc_shadow_reserve(hisifd);
 
 	if (fix->smem_len > 0) {
 		if (!hisifb_alloc_fb_buffer(hisifd)) {
 			HISI_FB_ERR("hisifb_alloc_buffer failed!\n");
+			hisi_afbc_shadow_unbind();
 			return -ENOMEM;
 		}
 	}
@@ -1922,12 +1928,14 @@ static int hisi_fb_register(struct hisi_fb_data_type *hisifd)
 
 	if (hisi_overlay_init(hisifd)) {
 		HISI_FB_ERR("unable to init overlay!\n");
+		hisi_afbc_shadow_unbind();
 		return -EPERM;
 	}
 
 
 	if (register_framebuffer(fbi) < 0) {
 		HISI_FB_ERR("fb%d failed to register_framebuffer!", hisifd->index);
+		hisi_afbc_shadow_unbind();
 		return -EPERM;
 	}
 

@@ -24,7 +24,10 @@
  * and 4K body offset. Derive the real layout from the first header entry. The DSS
  * needs 64-byte aligned header rows, so narrower headers are re-strided into a
  * shadow buffer once the acquire fence has signalled. The online and offline
- * composers run concurrently, so each keeps its own shadow state.
+ * composers run concurrently, so each keeps its own shadow state. The DSS adds the
+ * body offsets to the header pointer without wrapping, so both shadows are reserved
+ * before the boot framebuffer, below every buffer that can be rebased onto them.
+ * first, and are released once the last user unbinds.
  */
 #define AFBC_SHADOW_SLOTS	8
 #define AFBC_SHADOW_SLOT_SIZE	(SZ_256K + SZ_32K)
@@ -93,7 +96,7 @@ void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
 	for (j = 0; j < sh->njobs; j++) {
 		struct afbc_shadow_job *job = &sh->jobs[j];
 
-		table = ion_sg_table(hisifd->ion_client, job->src);
+		table = ion_sg_table(afbc_shadow_client, job->src);
 		if (!IS_ERR_OR_NULL(table)) {
 			off = 0;
 			sg_miter_start(&miter, table->sgl, table->nents, SG_MITER_FROM_SG | SG_MITER_ATOMIC);
@@ -119,7 +122,7 @@ void hisi_afbc_shadow_copy(struct hisi_fb_data_type *hisifd)
 			}
 			__flush_dcache_area(job->dst, job->pitch * job->rows);
 		}
-		ion_free(hisifd->ion_client, job->src);
+		ion_free(afbc_shadow_client, job->src);
 	}
 	sh->njobs = 0;
 }
@@ -136,7 +139,7 @@ void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 
 	/* drop jobs left behind by a frame that failed before its fence wait */
 	for (i = 0; i < sh->njobs; i++)
-		ion_free(hisifd->ion_client, sh->jobs[i].src);
+		ion_free(afbc_shadow_client, sh->jobs[i].src);
 	sh->njobs = 0;
 
 	for (m = 0; m < pov_req->ov_block_nums; m++) {
@@ -146,11 +149,11 @@ void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 			if (!(layer->need_cap & CAP_AFBCD) || (layer->img.shared_fd < 0))
 				continue;
 
-			handle = ion_import_dma_buf(hisifd->ion_client, layer->img.shared_fd);
+			handle = ion_import_dma_buf(afbc_shadow_client, layer->img.shared_fd);
 			if (IS_ERR_OR_NULL(handle))
 				continue;
 			off0 = 0;
-			table = ion_sg_table(hisifd->ion_client, handle);
+			table = ion_sg_table(afbc_shadow_client, handle);
 			if (!IS_ERR_OR_NULL(table) && table->sgl) {
 				va = kmap_atomic(sg_page(table->sgl));
 				__flush_dcache_area(va, sizeof(off0));
@@ -179,10 +182,10 @@ void hisi_afbc_fix_payload_addr(struct hisi_fb_data_type *hisifd,
 					break;
 			if (slot < sh->njobs) {
 				job = &sh->jobs[slot];
-				ion_free(hisifd->ion_client, handle);
+				ion_free(afbc_shadow_client, handle);
 				goto apply;
 			}
-			if ((sh->njobs == AFBC_SHADOW_SLOTS) || !hisi_afbc_shadow_init(hisifd, sh))
+			if ((sh->njobs == AFBC_SHADOW_SLOTS) || !hisi_afbc_shadow_init(sh))
 				goto put;
 			job = &sh->jobs[sh->njobs];
 			job->row = bw * AFBC_HEADER_STRIDE_BLOCK;
@@ -202,7 +205,7 @@ apply:
 			layer->img.afbc_header_addr = job->iova;
 			continue;
 put:
-			ion_free(hisifd->ion_client, handle);
+			ion_free(afbc_shadow_client, handle);
 		}
 	}
 }
