@@ -138,7 +138,7 @@ static int devfreq_mali_ondemand_func(struct devfreq *df,
 	/* Set MAX if it's busy enough */
 	if (stat.busy_time * 100 >
 	    stat.total_time * dfso_upthreshold) {
-		if (*freq < data->hispeed_freq) {
+		if (stat.current_frequency < data->hispeed_freq) {
 			*freq = data->hispeed_freq;
 			goto check_barrier;
 		}
