@@ -2555,7 +2555,7 @@ int do_swap_page(struct mm_struct *mm, struct vm_area_struct *vma,
 	page = lookup_swap_cache(entry);
 	if (!page) {
 		page = swapin_readahead(entry,
-					GFP_HIGHUSER_MOVABLE,
+					GFP_HIGHUSER_MOVABLE | ___GFP_CMA,
 					vma, address);
 		if (!page) {
 			/*
