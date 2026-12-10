@@ -1012,7 +1012,7 @@ static void charge_typec_current(struct charge_device_info *di)
 *  Parameters:   di:charge_device_info
 *  return value:  NULL
 **********************************************************/
-static void select_ico_current(struct charge_device_info *di)
+static void select_ico_current(struct charge_device_info *di, unsigned int hot_limit)
 {
 	int ret = -1;
 	static struct ico_input input;
@@ -1024,7 +1024,7 @@ static void select_ico_current(struct charge_device_info *di)
 		} else {
 			input.charger_type = di->charger_type;
 			input.iin_max = di->core_data->iin_max;
-			input.ichg_max = di->core_data->ichg_max;
+			input.ichg_max = min(di->core_data->ichg_max, hot_limit);
 			input.vterm = di->core_data->vterm < di->sysfs_data.vterm_rt ?
 						di->core_data->vterm : di->sysfs_data.vterm_rt;
 			output.input_current = di->input_current;
@@ -1045,7 +1045,58 @@ static void select_ico_current(struct charge_device_info *di)
 	}
 
 	di->input_current = output.input_current;
-	di->charge_current =  output.charge_current;
+	di->charge_current = min(output.charge_current, hot_limit);
+}
+
+/* Stock limit_current: battery charge current 500mA while the charger zone is hot. */
+#define CHARGER_HOT_TEMP	44
+#define CHARGER_HOT_CLR_TEMP	42
+#define CHARGER_HOT_ICHG	500
+
+/* Charge current cap while the charger zone is hot, UINT_MAX when not limited. */
+static unsigned int charge_hot_ichg_limit(void)
+{
+	struct thermal_zone_device *tz;
+	static bool hot;
+	unsigned long temp;
+	long temp_c;
+
+	/* the zone may be unregistered at any time, so never cache its pointer */
+	tz = thermal_zone_get_zone_by_name("charger");
+	if (IS_ERR_OR_NULL(tz))
+		return hot ? CHARGER_HOT_ICHG : UINT_MAX;
+	if (thermal_zone_get_temp(tz, &temp))
+		return hot ? CHARGER_HOT_ICHG : UINT_MAX;
+
+	/* the NTC table hands back a signed centigrade value in an unsigned long */
+	temp_c = (long)temp;
+	if (!hot && temp_c >= CHARGER_HOT_TEMP) {
+		hot = true;
+		hwlog_info("charger zone %ld C, limit charge current\n", temp_c);
+	} else if (hot && temp_c < CHARGER_HOT_CLR_TEMP) {
+		hot = false;
+		hwlog_info("charger zone %ld C, release charge current\n", temp_c);
+	}
+
+	return hot ? CHARGER_HOT_ICHG : UINT_MAX;
+}
+
+static unsigned int charge_hot_limit(unsigned int ichg)
+{
+	return min(ichg, charge_hot_ichg_limit());
+}
+
+/* Cap the dual charger pair while keeping the sum within the hot limit. */
+static void charge_dual_hot_limit(unsigned int *ichg_main, unsigned int *ichg_aux)
+{
+	unsigned int limit = charge_hot_ichg_limit();
+
+	if (*ichg_main >= limit) {
+		*ichg_main = min(*ichg_main, limit);
+		*ichg_aux = 0;
+	} else {
+		*ichg_aux = min(*ichg_aux, limit - *ichg_main);
+	}
 }
 
 /**********************************************************
@@ -1057,6 +1108,7 @@ static void select_ico_current(struct charge_device_info *di)
 static void charge_select_charging_current(struct charge_device_info *di)
 {
 	static unsigned int first_in = 1;
+	unsigned int hot_limit = charge_hot_ichg_limit();
 
 	switch (di->charger_type) {
 	case CHARGER_TYPE_USB:
@@ -1103,7 +1155,7 @@ static void charge_select_charging_current(struct charge_device_info *di)
 
 	if((1 == di->sysfs_data.support_ico)
 		&& (1 == ico_enable))
-		select_ico_current(di);
+		select_ico_current(di, hot_limit);
 
 #ifndef CONFIG_HLTHERM_RUNTEST
 	if (strstr(saved_command_line, "androidboot.swtype=factory")
@@ -1129,6 +1181,7 @@ static void charge_select_charging_current(struct charge_device_info *di)
 				di->charge_current : di->sysfs_data.ichg_thl;
 			di->charge_current = di->charge_current < di->sysfs_data.ichg_rt ?
 				di->charge_current : di->sysfs_data.ichg_rt;
+			di->charge_current = min(di->charge_current, hot_limit);
 		}
 #ifndef CONFIG_HLTHERM_RUNTEST
 	}
@@ -1678,7 +1731,7 @@ static void charge_turn_on_charging(struct charge_device_info *di)
 		if (ret > 0) {
 			hwlog_info("charge current is out of range:%dmA!!\n",
 				   ret);
-			di->ops->set_charge_current(ret);
+			di->ops->set_charge_current(charge_hot_limit(ret));
 		} else if (ret < 0)
 			hwlog_err("set charge current fail!\n");
 		/*set CV terminal voltage */
@@ -2317,6 +2370,8 @@ static ssize_t charge_sysfs_store(struct device *dev,
 	struct charge_sysfs_field_info *info = NULL;
 	struct charge_device_info *di = dev_get_drvdata(dev);
 	long val = 0;
+	unsigned int ichg_main = 0;
+	unsigned int ichg_aux = 0;
 	enum charge_status_event events = VCHRG_POWER_NONE_EVENT;
 
 	info = charge_sysfs_field_lookup(attr->attr.name);
@@ -2387,7 +2442,7 @@ static ssize_t charge_sysfs_store(struct device *dev,
 				di->sysfs_data.ichg_thl = val;
 
 			if (di->charge_current > di->sysfs_data.ichg_thl)
-				di->ops->set_charge_current(di->sysfs_data.ichg_thl);
+				di->ops->set_charge_current(charge_hot_limit(di->sysfs_data.ichg_thl));
 			hwlog_info("THERMAL set charge current = %d\n",
 				   di->sysfs_data.ichg_thl);
 		} else {
@@ -2407,8 +2462,10 @@ static ssize_t charge_sysfs_store(struct device *dev,
 				     di->sysfs_data.ichg_thl_aux);
 				di->sysfs_data.ichg_thl = 500;
 			}
-			di->ops->set_charge_current_thermal(di->sysfs_data.ichg_thl_main,
-							    di->sysfs_data.ichg_thl_aux);
+			ichg_main = di->sysfs_data.ichg_thl_main;
+			ichg_aux = di->sysfs_data.ichg_thl_aux;
+			charge_dual_hot_limit(&ichg_main, &ichg_aux);
+			di->ops->set_charge_current_thermal(ichg_main, ichg_aux);
 			hwlog_info("THERMAL set charge current main = %d\n",
 				   di->sysfs_data.ichg_thl_main);
 		}
@@ -2457,8 +2514,10 @@ static ssize_t charge_sysfs_store(struct device *dev,
 			     di->sysfs_data.ichg_thl_aux);
 			di->sysfs_data.ichg_thl = 500;
 		}
-		di->ops->set_charge_current_thermal(di->sysfs_data.ichg_thl_main,
-						    di->sysfs_data.ichg_thl_aux);
+		ichg_main = di->sysfs_data.ichg_thl_main;
+		ichg_aux = di->sysfs_data.ichg_thl_aux;
+		charge_dual_hot_limit(&ichg_main, &ichg_aux);
+		di->ops->set_charge_current_thermal(ichg_main, ichg_aux);
 		hwlog_info("THERMAL set charge current aux = %d\n",
 			   di->sysfs_data.ichg_thl_aux);
 #endif
@@ -2489,7 +2548,7 @@ static ssize_t charge_sysfs_store(struct device *dev,
 			di->sysfs_data.ichg_rt = val;
 
 		if (di->charge_current > di->sysfs_data.ichg_rt)
-			di->ops->set_charge_current(di->sysfs_data.ichg_rt);
+			di->ops->set_charge_current(charge_hot_limit(di->sysfs_data.ichg_rt));
 		hwlog_info("RUNNINGTEST set charge current = %d\n",
 			   di->sysfs_data.ichg_rt);
 		break;
