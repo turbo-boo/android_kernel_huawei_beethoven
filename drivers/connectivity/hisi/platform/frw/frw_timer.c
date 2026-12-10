@@ -352,7 +352,7 @@ oal_uint32  frw_timer_timeout_proc(frw_event_mem_stru *pst_timeout_event)
         }
 
         pst_timeout_element->ul_curr_time_stamp = ul_present_time;
-        ul_runtime = (oal_uint32)OAL_TIME_GET_RUNTIME(pst_timeout_element->ul_time_stamp, ul_present_time);
+        ul_runtime = frw_timer_elapsed_ms(pst_timeout_element->ul_time_stamp, ul_present_time);
 
         /* ??????????????????????????????????????????????????pst_timeout_element->ul_time_stamp????????ul_present_time
            ????ul_runtime????????????ul_runtime?????????????? */
@@ -381,7 +381,7 @@ oal_uint32  frw_timer_timeout_proc(frw_event_mem_stru *pst_timeout_event)
             pst_timeout_element->en_is_running = OAL_FALSE;
 
             ul_endtime_func = (oal_uint32)OAL_TIME_GET_STAMP_MS();
-            ul_runtime_func_end = (oal_uint32)OAL_TIME_GET_RUNTIME(ul_runtime_func_start, ul_endtime_func);
+            ul_runtime_func_end = frw_timer_elapsed_ms(ul_runtime_func_start, ul_endtime_func);
             if((oal_uint32)OAL_JIFFIES_TO_MSECS(2) <= ul_runtime_func_end)
             {
                 OAM_WARNING_LOG4(0, OAM_SF_FRW, "{frw_timer_timeout_proc:: fileid=%u, linenum=%u, moduleid=%u, runtime=%u}",
@@ -402,7 +402,7 @@ oal_uint32  frw_timer_timeout_proc(frw_event_mem_stru *pst_timeout_event)
             }
 #endif
         }
-        else if((ul_runtime >= FRW_TIMER_MAX_TIMEOUT )&&(pst_timeout_element->ul_time_stamp < ul_present_time))
+        else if(ul_runtime >= FRW_TIMER_MAX_TIMEOUT)
         {
             OAM_ERROR_LOG4(0, OAM_SF_FRW, "{timer running time abnormal: fileid=%u, linenum=%u, timestamp=%u, present timestamp=%u}",
                                                 pst_timeout_element->ul_file_id,
@@ -465,7 +465,7 @@ oal_uint32  frw_timer_timeout_proc(frw_event_mem_stru *pst_timeout_event)
     oal_spin_unlock_bh(&g_ast_timer_list_spinlock[ul_core_id]);
 
     ul_end_time = (oal_uint32)OAL_TIME_GET_STAMP_MS();
-    ul_runtime = (oal_uint32)OAL_TIME_GET_RUNTIME(ul_present_time, ul_end_time);
+    ul_runtime = frw_timer_elapsed_ms(ul_present_time, ul_end_time);
     /* ??device?????????????????? */
     if (ul_runtime > (oal_uint32)OAL_JIFFIES_TO_MSECS(2))
     {
@@ -645,6 +645,43 @@ OAL_STATIC oal_uint32  frw_timer_next_delay(oal_void)
     oal_uint32           ul_delay = FRW_TIMER_IDLE_TIME;
     oal_uint32           ul_runtime;
     oal_uint32           ul_core_id;
+
+    for (ul_core_id = 0; ul_core_id < WLAN_FRW_MAX_NUM_CORES; ul_core_id++)
+    {
+        oal_spin_lock_bh(&g_ast_timer_list_spinlock[ul_core_id]);
+        for (pst_entry = g_ast_timer_list[ul_core_id].pst_next;
+             (OAL_PTR_NULL != pst_entry) && (pst_entry != &g_ast_timer_list[ul_core_id]);
+             pst_entry = pst_entry->pst_next)
+        {
+            pst_timer = OAL_DLIST_GET_ENTRY(pst_entry, frw_timeout_stru, st_entry);
+            /* pending deletions are unlinked by the next timeout proc; keep that prompt */
+            if (OAL_TRUE == pst_timer->en_is_deleting)
+            {
+                ul_delay = 0;
+                break;
+            }
+            if (OAL_FALSE == pst_timer->en_is_enabled)
+            {
+                continue;
+            }
+            ul_runtime = frw_timer_elapsed_ms(pst_timer->ul_time_stamp, ul_now);
+            if (ul_runtime >= FRW_TIMER_MAX_TIMEOUT)
+            {
+                continue;
+            }
+            if (ul_runtime >= pst_timer->ul_timeout)
+            {
+                ul_delay = 0;
+                break;
+            }
+            ul_delay = OAL_MIN(ul_delay, pst_timer->ul_timeout - ul_runtime);
+        }
+        oal_spin_unlock_bh(&g_ast_timer_list_spinlock[ul_core_id]);
+    }
+
+    return ul_delay;
+}
+
 
 oal_uint8 g_uc_timer_pause = OAL_FALSE;
 #if defined(_PRE_FRW_TIMER_BIND_CPU) && defined(CONFIG_NR_CPUS)
