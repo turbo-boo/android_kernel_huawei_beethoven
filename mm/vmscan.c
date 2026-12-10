@@ -53,6 +53,7 @@
 
 #include <linux/swapops.h>
 #include <linux/balloon_compaction.h>
+#include <linux/cma.h>
 
 #include "internal.h"
 
@@ -118,6 +119,19 @@ struct scan_control {
 	 */
 	struct vm_area_struct *target_vma;
 };
+
+/*
+ * RCC reclaims ahead of demand while the CPU idles; reporting that as
+ * pressure would make the adaptive lowmemorykiller kill cached apps.
+ */
+static inline bool rcc_reclaim(struct scan_control *sc)
+{
+#ifdef CONFIG_HUAWEI_RCC
+	return sc->rcc_mode;
+#else
+	return false;
+#endif
+}
 
 #define lru_to_page(_head) (list_entry((_head)->prev, struct page, lru))
 /*lint -e750 -esym(750,prefetch_prev_lru_page) */
@@ -2252,8 +2266,8 @@ static void get_scan_count(struct lruvec *lruvec, int swappiness,
 	scan_balance = SCAN_FRACT;
 
 	/*
-	 * With swappiness at 100, anonymous and file have the same priority.
-	 * This scanning priority is essentially the inverse of IO cost.
+	 * With swappiness at 100, anonymous and file have the same priority;
+	 * up to 200 favours swapping out anon over refaulting files.
 	 */
 	anon_prio = swappiness;
 	file_prio = 200 - anon_prio;
@@ -2637,9 +2651,10 @@ static bool shrink_zone(struct zone *zone, struct scan_control *sc,
 		 * making the cost model (i.e. scan:free) different from that
 		 * of LRU.
 		 */
-		vmpressure(sc->gfp_mask, sc->target_mem_cgroup,
-			   sc->nr_scanned - nr_scanned,
-			   sc->nr_reclaimed - nr_reclaimed);
+		if (!rcc_reclaim(sc))
+			vmpressure(sc->gfp_mask, sc->target_mem_cgroup,
+				   sc->nr_scanned - nr_scanned,
+				   sc->nr_reclaimed - nr_reclaimed);
 
 		if (reclaim_state) {
 			sc->nr_reclaimed += reclaim_state->reclaimed_slab;
@@ -2840,12 +2855,13 @@ static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
 retry:
 	delayacct_freepages_start();
 
-	if (global_reclaim(sc))
+	if (global_reclaim(sc) && !rcc_reclaim(sc))
 		count_vm_event(ALLOCSTALL);
 
 	do {
-		vmpressure_prio(sc->gfp_mask, sc->target_mem_cgroup,
-				sc->priority);
+		if (!rcc_reclaim(sc))
+			vmpressure_prio(sc->gfp_mask, sc->target_mem_cgroup,
+					sc->priority);
 		sc->nr_scanned = 0;
 		zones_reclaimable = shrink_zones(zonelist, sc);
 
@@ -4131,9 +4147,6 @@ int try_to_free_pages_ex(int nr_pages, int mode)
 
 bool is_zone_all_cma(struct zone *zone)
 {
-	if(zone_page_state(zone, NR_FREE_PAGES) ==
-			zone_page_state(zone, NR_FREE_CMA_PAGES))
-		return true;
-
-	return false;
+	/* Free pages all being CMA is low memory, not a CMA-only zone. */
+	return zone->managed_pages <= totalcma_pages;
 }
