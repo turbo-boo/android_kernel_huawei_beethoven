@@ -215,7 +215,7 @@ static void sugov_get_util(unsigned long *util, unsigned long *max, u64 time)
 	*util = boosted_cpu_util(cpu);
 #ifdef CONFIG_UCLAMP_TASK
 	*util = uclamp_util_with(rq, *util, NULL);
-	*util = min(*max, *util);
+	*util = min(max_cap, *util);
 #endif
 	if (likely(use_pelt()))
 		*util = *util + rt;
