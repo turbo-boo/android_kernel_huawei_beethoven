@@ -225,9 +225,15 @@ int mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
 		return ret;
 	}
 #endif
-	mq->queue = blk_init_queue(mmc_request_fn, lock);
+	mq->queue = blk_alloc_queue(GFP_KERNEL);
 	if (!mq->queue)
 		return -ENOMEM;
+	/* BFQ reads the rotational flag when the elevator is initialized */
+	queue_flag_set_unlocked(QUEUE_FLAG_NONROT, mq->queue);
+	if (!blk_init_allocated_queue(mq->queue, mmc_request_fn, lock)) {
+		blk_cleanup_queue(mq->queue);
+		return -ENOMEM;
+	}
 
 	mq->mqrq_cur = mqrq_cur;
 	mq->mqrq_prev = mqrq_prev;
@@ -237,7 +243,6 @@ int mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
 		     DEFAULT_NUM_REQS_TO_START_PACK);
 
 	blk_queue_prep_rq(mq->queue, mmc_prep_request);
-	queue_flag_set_unlocked(QUEUE_FLAG_NONROT, mq->queue);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0))
 	queue_flag_clear_unlocked(QUEUE_FLAG_ADD_RANDOM, mq->queue);
 #endif
