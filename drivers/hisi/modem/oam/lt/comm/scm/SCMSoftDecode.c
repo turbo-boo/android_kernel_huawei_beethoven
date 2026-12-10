@@ -323,7 +323,7 @@ VOS_VOID SCM_SoftDecodeCfgRcvSelfTask(
 
     for (;;)
     {
-        if (VOS_OK != VOS_SmP(g_stSCMDataRcvTaskCtrlInfo.SmID, 0))
+        if (VOS_OK != VOS_SmPIdle(g_stSCMDataRcvTaskCtrlInfo.SmID, 0))
         {
             continue;
         }

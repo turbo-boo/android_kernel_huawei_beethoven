@@ -302,7 +302,7 @@ VOS_VOID CBTSCM_SoftDecodeReqRcvSelfTask(
 
     for (;;)
     {
-        if (VOS_OK != VOS_SmP(g_stCbtScmDataRcvTaskCtrlInfo.SmID, 0))
+        if (VOS_OK != VOS_SmPIdle(g_stCbtScmDataRcvTaskCtrlInfo.SmID, 0))
         {
             continue;
         }

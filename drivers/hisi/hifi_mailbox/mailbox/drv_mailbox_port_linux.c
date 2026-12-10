@@ -244,7 +244,7 @@ MAILBOX_LOCAL int mailbox_receive_task(void * data)
     /*set_freezable();*/          /*  advised by l56193         */
 
     do {
-        wait_event(proc->wait, proc->incoming);
+        wait_event_idle(proc->wait, proc->incoming);
         proc->incoming = MAILBOX_FALSE;
 
         mailbox_receive_process((unsigned long)data);

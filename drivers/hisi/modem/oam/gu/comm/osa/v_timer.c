@@ -501,7 +501,7 @@ VOS_VOID VOS_TimerTaskFunc( VOS_UINT32 Para0, VOS_UINT32 Para1,
 
     for(;;)
     {
-        (VOS_VOID)VOS_SmP(g_ulVos26MSem, 0);
+        (VOS_VOID)VOS_SmPIdle(g_ulVos26MSem, 0);
 
         /*intLockLevel = VOS_SplIMP();*/
         VOS_SpinLockIntLock(&g_stVosTimerSpinLock, ulLockLevel);

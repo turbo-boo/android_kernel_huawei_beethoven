@@ -700,7 +700,7 @@ int dump_save_task(void *data)
     /* coverity[no_escape] */
     while(1)
     {
-        down(&g_dump_ctrl.sem_dump_task);
+        down_idle(&g_dump_ctrl.sem_dump_task);
 
         dump_fetal("down g_dump_ctrl.sem_dump_task\n");
 

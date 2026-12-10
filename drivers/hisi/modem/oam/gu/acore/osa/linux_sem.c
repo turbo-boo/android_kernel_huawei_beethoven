@@ -331,15 +331,8 @@ VOS_UINT32 VOS_SmDelete( VOS_SEM Sm_ID )
     }
 }
 
-/*****************************************************************************
- Function   : VOS_SmP
- Description: Lock the resource for synchronization, if the resource is none
-              then block, otherwise the number of the resource --
- Input      : ulSmID             -- the ID of the resource to lock
-              ulTimeOutInMillSec -- the time to wait(0 for ever)
- Return     : VOS_OK on success and errno on failure
- *****************************************************************************/
-VOS_UINT32 VOS_SmP( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec )
+/* common P operation; ulIdle only for callers waiting for a pure event */
+static VOS_UINT32 VOS_SmPCommon( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec, VOS_UINT32 ulIdle )
 {
     SEM_CONTROL_BLOCK  *temp_Ptr;
     VOS_INT32           timeintick;
@@ -361,14 +354,20 @@ VOS_UINT32 VOS_SmP( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec )
 
     if (ulTimeOutInMillSec == 0)
     {
-        down(&(temp_Ptr->sem));
+        if (ulIdle)
+            down_idle(&(temp_Ptr->sem));
+        else
+            down(&(temp_Ptr->sem));
 
         return VOS_OK;
     }
 
     timeintick = ((ulTimeOutInMillSec*HZ)/1000);
 
-    lRetValue = down_timeout(&(temp_Ptr->sem), timeintick);
+    if (ulIdle)
+        lRetValue = down_timeout_idle(&(temp_Ptr->sem), timeintick);
+    else
+        lRetValue = down_timeout(&(temp_Ptr->sem), timeintick);
 
     if ( VOS_OK == lRetValue )
     {
@@ -386,6 +385,25 @@ VOS_UINT32 VOS_SmP( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec )
     VOS_SetErrorNo (VOS_ERRNO_SEMA4_P_CANOTP);
     return VOS_ERRNO_SEMA4_P_CANOTP;
 
+}
+
+VOS_UINT32 VOS_SmP( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec )
+{
+    return VOS_SmPCommon( Sm_ID, ulTimeOutInMillSec, 0 );
+}
+
+/*****************************************************************************
+ Function   : VOS_SmPIdle
+ Description: same as VOS_SmP, for callers that only wait for an event
+              (dedicated waiting threads), so the wait stays out of the
+              load average
+ Input      : ulSmID             -- the ID of the resource to lock
+              ulTimeOutInMillSec -- the time to wait(0 for ever)
+ Return     : VOS_OK on success and errno on failure
+ *****************************************************************************/
+VOS_UINT32 VOS_SmPIdle( VOS_SEM Sm_ID, VOS_UINT32 ulTimeOutInMillSec )
+{
+    return VOS_SmPCommon( Sm_ID, ulTimeOutInMillSec, 1 );
 }
 
 /*****************************************************************************

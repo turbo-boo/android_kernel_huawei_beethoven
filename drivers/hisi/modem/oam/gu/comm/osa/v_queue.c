@@ -643,7 +643,7 @@ VOS_UINT32 VOS_FixedQueueRead( VOS_UINT32 ulQueueID,
     VOS_ULONG           ulLockLevel;
     VOS_UINT_PTR        TempValue;
 
-    if( VOS_OK != VOS_SmP( vos_QueueCtrlBlcok[ulQueueID].Sem_ID,
+    if( VOS_OK != VOS_SmPIdle( vos_QueueCtrlBlcok[ulQueueID].Sem_ID,
         ulTimeOutInMillSec ) )
     {
         /*lint -e534*/

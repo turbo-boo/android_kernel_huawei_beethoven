@@ -363,7 +363,7 @@ static int rdr_main_thread_body(void *arg)
 
 	while (!kthread_should_stop()) {
 		jiffies = msecs_to_jiffies(1000);
-		if (down_timeout(&rdr_sem, jiffies)) {
+		if (down_timeout_idle(&rdr_sem, jiffies)) {
 			if (rdr_syserr_list_empty())
 				continue;
 		}

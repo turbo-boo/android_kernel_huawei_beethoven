@@ -875,7 +875,7 @@ VOS_VOID OM_PcvTransmitTaskEntry( VOS_VOID )
 
     for ( ; ; )
     {
-        if (VOS_OK != VOS_SmP(g_ulPcvTransmitSem, 0))
+        if (VOS_OK != VOS_SmPIdle(g_ulPcvTransmitSem, 0))
         {
             /*lint -e534*/
             LogPrint("OM_PcvTransmitTaskEntry: VOS_SmP Fail.\r\n");
