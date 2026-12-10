@@ -28,6 +28,7 @@
 #include <linux/irq.h>
 #include <linux/notifier.h>
 #include <linux/mutex.h>
+#include <linux/thermal.h>
 #include <linux/hisi/usb/hisi_usb.h>
 #include <huawei_platform/log/hw_log.h>
 #include <huawei_platform/usb/switch/switch_usb_class.h>
